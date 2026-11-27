@@ -842,6 +842,28 @@
     margin-top: 6px;
   }
   .btn-rifas-toggle:hover { border-color: #A78BFA; color: #A78BFA; background: rgba(167,139,250,.12); }
+  /* ── TOTAL: com/sem buffet + saídas ── */
+  .tv-toggle { display: flex; gap: 4px; margin-top: 8px; background: rgba(0,0,0,.2); border-radius: 99px; padding: 3px; width: fit-content; }
+  .tv-toggle button { border: none; background: transparent; color: rgba(255,255,255,.8); font: inherit; font-size: 11px; font-weight: 700; padding: 4px 11px; border-radius: 99px; cursor: pointer; }
+  .tv-toggle button.on { background: #fff; color: #6D28D9; }
+  .total-pair { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .total-card.mini { padding: 12px 14px; cursor: pointer; }
+  .total-card.mini .total-value { font-size: 20px; }
+  .total-card.mini .total-sub { font-size: 11px; }
+  .btn-saidas-toggle:hover { border-color: #F87171; color: #F87171; background: rgba(248,113,113,.1); }
+  .sd-item { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px; margin-bottom: 12px; }
+  .sd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  .sd-name { font-weight: 700; font-size: .95rem; }
+  .sd-sub { font-size: .72rem; color: var(--muted); margin-top: 2px; }
+  .sd-val { font-weight: 800; color: #F87171; font-size: 1rem; white-space: nowrap; }
+  .sd-bar { height: 4px; background: var(--border); border-radius: 99px; overflow: hidden; margin: 8px 0 4px; }
+  .sd-bar > span { display: block; height: 100%; background: #F87171; border-radius: 99px; }
+  .sd-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  .sd-table td { padding: 6px 4px; border-bottom: 1px solid var(--border); font-size: .8rem; vertical-align: middle; }
+  .sd-tag { display: inline-block; font-size: .62rem; font-weight: 700; border-radius: 99px; padding: 1px 7px; }
+  .sd-tag.total { background: rgba(139,92,246,.15); color: #A78BFA; }
+  .sd-tag.buffet { background: rgba(52,211,153,.15); color: #34D399; }
+  .sd-actions { display: flex; gap: 6px; margin-top: 8px; }
   /* ── BOTÃO DO BUFFET em destaque (a rifa já passou, o buffet é o foco agora) ── */
   .btn-rifas-toggle.btn-buffet-toggle {
     color: #fff; font-size: 13px; font-weight: 800; padding: 8px 16px; border-radius: 10px;
@@ -995,20 +1017,20 @@
   }
   .mensal-pag-nome { font-size: 15px; font-weight: 800; color: var(--text); }
   .mensal-pag-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
-  #rifasPanel, #buffetPanel {
+  #rifasPanel, #buffetPanel, #saidasPanel {
     position: fixed;
     inset: 0;
     z-index: 300;
     display: none;
   }
-  #rifasPanel.open, #buffetPanel.open { display: flex; }
+  #rifasPanel.open, #buffetPanel.open, #saidasPanel.open { display: flex; }
 
-  #rifasPanelBg, #buffetPanelBg {
+  #rifasPanelBg, #buffetPanelBg, #saidasPanelBg {
     position: absolute;
     inset: 0;
     background: rgba(0,0,0,.45);
   }
-  #rifasPanelContent, #buffetPanelContent {
+  #rifasPanelContent, #buffetPanelContent, #saidasPanelContent {
     position: relative;
     margin-left: auto;
     width: min(520px, 100%);
@@ -1021,7 +1043,7 @@
   }
 
   /* Header do painel */
-  #rifasPanelHeader, #buffetPanelHeader {
+  #rifasPanelHeader, #buffetPanelHeader, #saidasPanelHeader {
     background: var(--white);
     border-bottom: 1px solid var(--border);
     padding: 16px 18px 12px;
@@ -1350,6 +1372,7 @@
   <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px">
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <button class="btn-rifas-toggle btn-buffet-toggle" onclick="openBuffetPanel()">🍽️ buffet</button>
+      <button class="btn-rifas-toggle btn-saidas-toggle" onclick="openSaidasPanel()">💸 saídas</button>
       <button class="btn-rifas-toggle" id="btnRifasToggle" onclick="openRifasPanel()">🎟️ rifas<span class="rifa-live-dot" title="Rifa em andamento"></span></button>
     </div>
   </div>
@@ -1426,6 +1449,20 @@
   </div>
 </div>
 
+<!-- ══ PAINEL DE SAÍDAS (Firestore: formatura/saidas) ══ -->
+<div id="saidasPanel">
+  <div id="saidasPanelBg" onclick="closeSaidasPanel()"></div>
+  <div id="saidasPanelContent">
+    <div id="saidasPanelHeader">
+      <div class="rifas-panel-title" style="margin-bottom:0">
+        💸 Saídas
+        <button class="rifas-panel-close" onclick="closeSaidasPanel()">✕</button>
+      </div>
+    </div>
+    <div class="rifas-tab-content active" id="sd-wrap"><div id="sd-body"></div></div>
+  </div>
+</div>
+
 <script type="module">
   import { initializeApp } from 'https://www.gstatic.com/firebasejs/12.14.0/firebase-app.js';
   import { getFirestore, doc, onSnapshot, getDoc } from 'https://www.gstatic.com/firebasejs/12.14.0/firebase-firestore.js';
@@ -1444,9 +1481,25 @@
   const fmt = v => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
 
   let categories = [];
+  // ── Estado financeiro compartilhado (declarado cedo: renderTotals roda logo no início) ──
+  let bf = { titulo: 'Buffet', pessoas: [], pagamentos: {}, seeded: false };
+  let sd = { itens: [] };
+  let totalView = 'com'; // 'com' = tabela + buffet · 'sem' = só a tabela
+  try { if (localStorage.getItem('totalView') === 'sem') totalView = 'sem'; } catch (e) {}
+  window.setTotalView = function(v) {
+    totalView = v === 'sem' ? 'sem' : 'com';
+    try { localStorage.setItem('totalView', totalView); } catch (e) {}
+    renderTotals();
+  };
+  function finResumo() {
+    const entradas = categories.reduce((s, c) => s + catTotal(c), 0);
+    const buffet = (bf.pessoas || []).reduce((s, p) => s + (bf.pagamentos[p.id] ?? 0), 0);
+    let sTotal = 0, sBuffet = 0, n = 0;
+    (sd.itens || []).forEach(i => (i.pagamentos || []).forEach(p => { n++; if (p.origem === 'buffet') sBuffet += p.valor; else sTotal += p.valor; }));
+    return { entradas, buffet, sTotal, sBuffet, nSaidas: n };
+  }
   let pixLogs = [];
   let arrecadacoes = [];
-  let bf = { titulo: 'Buffet', pessoas: [], pagamentos: {} };
 
   function setSyncStatus(state, text) {
     const badge = document.getElementById('syncBadge');
@@ -1479,16 +1532,34 @@
 
   function renderTotals() {
     const total = categories.reduce((s, c) => s + catTotal(c), 0);
+    const R = finResumo();
+    const com = totalView !== 'sem';
+    const arrecadado = com ? R.entradas + R.buffet : R.entradas;
+    const saiu = com ? R.sTotal + R.sBuffet : R.sTotal;
+    const saldo = arrecadado - saiu;
     const pending = pendingCashTotal();
 
     document.getElementById('totalsRow').innerHTML = `
       <div class="total-card main">
         <div>
           <div class="total-label">Total arrecadado</div>
-          <div class="total-value">${fmt(total)}</div>
-          <div class="total-sub">${categories.length} lista${categories.length !== 1 ? 's' : ''} ativas</div>
+          <div class="total-value">${fmt(arrecadado)}</div>
+          <div class="total-sub">${com ? 'Tabela ' + fmt(R.entradas) + ' + Buffet ' + fmt(R.buffet) : categories.length + ' lista' + (categories.length !== 1 ? 's' : '') + ' ativas · sem o buffet'}</div>
+          <div class="tv-toggle"><button class="${com ? 'on' : ''}" onclick="setTotalView('com')">Com buffet</button><button class="${com ? '' : 'on'}" onclick="setTotalView('sem')">Sem buffet</button></div>
         </div>
         <div class="total-icon">🎓</div>
+      </div>
+      <div class="total-pair">
+        <div class="total-card mini" onclick="openSaidasPanel()">
+          <div class="total-label">💸 Saídas</div>
+          <div class="total-value" style="color:#F87171">${fmt(saiu)}</div>
+          <div class="total-sub">${R.nSaidas} saída${R.nSaidas !== 1 ? 's' : ''}</div>
+        </div>
+        <div class="total-card mini" onclick="openSaidasPanel()">
+          <div class="total-label">Saldo em caixa</div>
+          <div class="total-value" style="color:${saldo < 0 ? '#F87171' : '#34D399'}">${fmt(saldo)}</div>
+          <div class="total-sub">${com ? 'tabela + buffet' : 'só a tabela'}</div>
+        </div>
       </div>
       ${pending > 0 ? `
       <div class="total-card pending">
@@ -1943,7 +2014,7 @@
   renderRifa2();
 
   // ═══════════════ BUFFET (somente leitura) — Firestore: formatura/buffet ═══════════════
-  const BF_PRICE = 50, BF_LIMITE = 2;
+  const BF_PRICE = 60, BF_LIMITE = 2;
   const bfFmt = n => 'R$ ' + Number(n || 0).toFixed(2).replace('.', ',');
   const bfPago = id => bf.pagamentos[id] ?? 0;
   const bfQtd = p => 1 + (Number(p.conv) || 0);
@@ -2008,7 +2079,89 @@
     const d = snap.exists() ? snap.data() : {};
     bf = { titulo: 'Buffet', ...d, pessoas: d.pessoas || [], pagamentos: d.pagamentos || {} };
     renderArrecadacoesRow();
+    renderTotals();
     if (document.getElementById('buffetPanel').classList.contains('open')) renderBuffet();
+  }, () => {});
+  // ═══════════════════════════════════════════════════════
+  // SAÍDAS — Firestore: formatura/saidas
+  //   itens [{id, nome, combinado|null, pagamentos:[{id, valor, data 'AAAA-MM-DD', origem:'total'|'buffet', obs}]}]
+  //   origem 'total'  = sai do total arrecadado da tabela (sem buffet)
+  //   origem 'buffet' = sai da arrecadação do buffet
+  // ═══════════════════════════════════════════════════════
+  const SD_RO = true;
+  const sdEsc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const sdFmt = v => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
+  const sdData = d => d ? d.split('-').reverse().join('/') : '';
+  const sdNorm = d => ({ itens: ((d && d.itens) || []).map(i => ({ ...i, pagamentos: (i.pagamentos || []).map(p => ({ ...p, valor: Number(p.valor) || 0 })) })) });
+  const sdPago = it => it.pagamentos.reduce((s, p) => s + p.valor, 0);
+
+  function sdCardsHTML() {
+    const R = finResumo();
+    const saiu = R.sTotal + R.sBuffet;
+    const nSaidas = sd.itens.reduce((s, i) => s + i.pagamentos.length, 0);
+    const saldoGeral = R.entradas + R.buffet - saiu;
+    const saldoTab = R.entradas - R.sTotal, saldoBuf = R.buffet - R.sBuffet;
+    const cor = v => v < 0 ? '#F87171' : '#34D399';
+    return `<div class="rifa-cards">
+      <div class="rifa-card"><div class="rifa-card-label">Total de saídas</div><div class="rifa-card-value" style="color:#F87171">${sdFmt(saiu)}</div><div class="rifa-card-sub">${nSaidas} saída${nSaidas !== 1 ? 's' : ''} em ${sd.itens.length} ite${sd.itens.length !== 1 ? 'ns' : 'm'}</div></div>
+      <div class="rifa-card"><div class="rifa-card-label">Saldo geral</div><div class="rifa-card-value" style="color:${cor(saldoGeral)}">${sdFmt(saldoGeral)}</div><div class="rifa-card-sub">arrecadado ${sdFmt(R.entradas + R.buffet)}</div></div>
+      <div class="rifa-card"><div class="rifa-card-label">Saldo da tabela</div><div class="rifa-card-value" style="color:${cor(saldoTab)}">${sdFmt(saldoTab)}</div><div class="rifa-card-sub">saiu ${sdFmt(R.sTotal)} do total</div></div>
+      <div class="rifa-card"><div class="rifa-card-label">Saldo do buffet</div><div class="rifa-card-value" style="color:${cor(saldoBuf)}">${sdFmt(saldoBuf)}</div><div class="rifa-card-sub">saiu ${sdFmt(R.sBuffet)} do buffet</div></div>
+    </div>`;
+  }
+
+  function sdItemHTML(it) {
+    const pago = sdPago(it), comb = Number(it.combinado) || 0;
+    const falta = Math.max(0, comb - pago);
+    const pagos = [...it.pagamentos].sort((a, b) => (a.data || '').localeCompare(b.data || ''));
+    const sub = comb > 0
+      ? `combinado ${sdFmt(comb)} · ${falta > 0 ? 'falta ' + sdFmt(falta) : '✓ quitado'}`
+      : `${pagos.length} saída${pagos.length !== 1 ? 's' : ''} · sem valor combinado`;
+    const bar = comb > 0 ? `<div class="sd-bar"><span style="width:${Math.min(100, pago / comb * 100).toFixed(1)}%"></span></div>` : '';
+    const rows = pagos.map(p => `<tr>
+        <td style="color:var(--muted);white-space:nowrap">${sdData(p.data)}</td>
+        <td style="font-weight:700;white-space:nowrap">${sdFmt(p.valor)}</td>
+        <td><span class="sd-tag ${p.origem === 'buffet' ? 'buffet' : 'total'}">${p.origem === 'buffet' ? 'Buffet' : 'Total'}</span>${p.obs ? ' <span style="color:var(--muted)">' + sdEsc(p.obs) + '</span>' : ''}</td>
+        ${SD_RO ? '' : `<td class="rf-noprint" style="text-align:right"><button class="rf-pill" onclick="sdOpenSaida('${it.id}','${p.id}')">✏️</button></td>`}
+      </tr>`).join('');
+    const acoes = SD_RO ? '' : `<div class="sd-actions rf-noprint">
+        <button class="rf-pill" onclick="sdOpenSaida('${it.id}')">➕ saída</button>
+        <button class="rf-pill rf-pill-gear" onclick="sdOpenItem('${it.id}')">⚙️ item</button>
+      </div>`;
+    return `<div class="sd-item">
+      <div class="sd-head"><div><div class="sd-name">${sdEsc(it.nome)}</div><div class="sd-sub">${sub}</div></div><div class="sd-val">${sdFmt(pago)}</div></div>
+      ${bar}
+      ${rows ? `<table class="sd-table"><tbody>${rows}</tbody></table>` : '<div class="sd-sub" style="margin-top:8px">Nenhuma saída registrada ainda.</div>'}
+      ${acoes}
+    </div>`;
+  }
+
+  function renderSaidas() {
+    const body = document.getElementById('sd-body');
+    if (!body) return;
+    body.innerHTML = `<p style="font-size:.72rem;color:#94a3b8;margin-bottom:12px">Tudo o que a formatura paga (decoração, fotógrafo, buffet…). Cada saída diz de onde o dinheiro saiu: do <b>total da tabela</b> ou do <b>buffet</b>.</p>`
+      + (SD_RO ? '' : `<div class="rf-actions rf-noprint"><button class="rf-btn rf-btn-indigo" onclick="sdOpenSaida()">➕ Nova saída</button></div>`)
+      + sdCardsHTML()
+      + (sd.itens.length
+        ? sd.itens.map(sdItemHTML).join('')
+        : `<div class="rifa-futura-placeholder"><div class="rifa-futura-icon">💸</div><div class="rifa-futura-title">Nenhuma saída ainda</div><div class="rifa-futura-desc">Toque em <b>➕ Nova saída</b> para registrar o que foi pago.</div></div>`);
+  }
+
+  window.openSaidasPanel = function() {
+    renderSaidas();
+    document.getElementById('saidasPanel').classList.add('open');
+    document.body.style.overflow = 'hidden';
+  };
+  window.closeSaidasPanel = function() {
+    document.querySelectorAll('.rf-overlay.open').forEach(el => el.classList.remove('open'));
+    document.getElementById('saidasPanel').classList.remove('open');
+    document.body.style.overflow = '';
+  };
+
+  onSnapshot(doc(db, 'formatura', 'saidas'), (snap) => {
+    sd = sdNorm(snap.exists() ? snap.data() : {});
+    renderTotals();
+    if (document.getElementById('saidasPanel').classList.contains('open')) renderSaidas();
   }, () => {});
 </script>
 </body>
