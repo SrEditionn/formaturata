@@ -122,9 +122,7 @@
     background: var(--white);
     border-bottom: 1px solid var(--border);
     padding: 20px 20px 16px;
-    position: sticky;
-    top: 0;
-    z-index: 100;
+    position: static;
   }
   .header-top {
     display: flex;
@@ -2091,6 +2089,7 @@
 
   // ---- STATE ----
   let categories = [];
+  window.PIX_ENABLED = false; // Pix/Mercado Pago desativado (código mantido para uso futuro)
   // ── Estado financeiro compartilhado (declarado cedo: renderTotals roda logo no início) ──
   let bf = { titulo: 'Buffet', pessoas: [], pagamentos: {}, seeded: false };
   let sd = { itens: [] };
@@ -2169,7 +2168,7 @@
       setSyncStatus('syncing', 'Conectando...');
       startRealtimeSync();
       startLogsRealtimeSync();
-      if (window._startPixRealtimeSync) window._startPixRealtimeSync();
+      if (window.PIX_ENABLED && window._startPixRealtimeSync) window._startPixRealtimeSync();
       if (window._startArrecadacoesSync) window._startArrecadacoesSync();
       if (window._startBuffetSync) window._startBuffetSync();
     if (window._startSaidasSync) window._startSaidasSync();
@@ -3024,10 +3023,30 @@
   };
 
   // ---- EXPORT PDF ----
+  // ── PDF em uma folha A4: ajusta largura/zoom para caber tudo em 1 página ──
+  window.fitPrintRun = function(cls) {
+    const b = document.body;
+    b.classList.add('print-fit', cls);
+    const W = 733, H = 1062; // A4 com margem de 8mm, em px CSS
+    const medir = () => { let m = 0; for (const e of b.children) { const cs = getComputedStyle(e); if (cs.position === 'fixed' || cs.display === 'none') continue; m = Math.max(m, e.getBoundingClientRect().bottom + window.scrollY); } return m; };
+    const fit = z => { b.style.zoom = ''; b.style.width = (W / z) + 'px'; return medir() * z <= H * 0.82; };
+    let Z = 1;
+    if (!fit(1)) { // busca binária: maior zoom em que tudo cabe em uma folha
+      let lo = 0.15, hi = 1;
+      for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (fit(mid)) lo = mid; else hi = mid; }
+      Z = lo;
+    }
+    b.style.width = (W / Z) + 'px'; b.style.zoom = Z; b.style.height = (H / Z) + 'px'; b.style.overflow = 'hidden';
+    const done = () => { b.classList.remove('print-fit', cls); b.style.zoom = ''; b.style.width = ''; b.style.height = ''; b.style.overflow = ''; window.removeEventListener('afterprint', done); };
+    if (window.__noPrint) return done; // modo teste
+    window.addEventListener('afterprint', done);
+    window.print();
+  };
+
   window.exportPDF = function() {
     logAction('edit', '📄 PDF salvo');
     document.body.classList.remove('print-rifa');
-    window.print();
+    fitPrintRun('print-main');
   };
 
   // ---- EXPORT HTML ----
@@ -3774,6 +3793,7 @@ const EXPORTED_DATA = ${dataJson};
 
   // ── Polling Mercado Pago (via proxy seguro Netlify) ──
   async function fetchMPPayments() {
+    if (!window.PIX_ENABLED) return;
     setPixStatus('buscando');
 
     // Chama o proxy serverless em vez da API do MP diretamente.
@@ -4039,6 +4059,7 @@ const EXPORTED_DATA = ${dataJson};
   // Registra o Service Worker e inscreve este navegador para receber push
   // mesmo com o site fechado (a notificação chega via mp-webhook.js no servidor).
   async function enablePushNotifications() {
+    if (!window.PIX_ENABLED) return;
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
       console.warn('[Push] Navegador não suporta push notifications (apenas notificação local com o site aberto será usada).');
       return;
@@ -4448,7 +4469,7 @@ const EXPORTED_DATA = ${dataJson};
   updatePixBadge();
   updateNotifBtn();
   // Se notificações já estavam ativas (salvas no localStorage), retoma o polling automaticamente
-  if (pixNotifEnabled && Notification.permission === 'granted') {
+  if (window.PIX_ENABLED && pixNotifEnabled && Notification.permission === 'granted') {
     fetchMPPayments();
     if (!pixPollingInterval) {
       pixPollingInterval = setInterval(fetchMPPayments, 12000);
@@ -4642,7 +4663,7 @@ const EXPORTED_DATA = ${dataJson};
           <div class="rifa-futura-title">Nenhum participante ainda</div>
           <div class="rifa-futura-desc">Toque em <b>➕ Add</b> para cadastrar quem vai participar do buffet.</div>
         </div>`
-      : bfCardsHTML() + bfTurmasOrdenadas().map(bfSectionHTML).join('');
+      : bfCardsHTML() + '<div class="bf-cols">' + bfTurmasOrdenadas().map(bfSectionHTML).join('') + '</div>';
     body.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap">
         <span style="font-size:13px;font-weight:700;color:var(--text)">${bfEsc(bf.titulo)}</span>
@@ -4817,12 +4838,7 @@ const EXPORTED_DATA = ${dataJson};
     bfCloseModal(null, 'bfModalEdit', true);
   };
 
-  window.bfExportPDF = function() {
-    document.body.classList.add('print-buffet');
-    const fim = () => { document.body.classList.remove('print-buffet'); window.removeEventListener('afterprint', fim); };
-    window.addEventListener('afterprint', fim);
-    window.print();
-  };
+  window.bfExportPDF = function() { fitPrintRun('print-buffet'); };
 
   // ═══════════════════════════════════════════════════════
   // SAÍDAS — Firestore: formatura/saidas
@@ -5085,8 +5101,9 @@ const EXPORTED_DATA = ${dataJson};
     {
       const bt = bfTotais();
       const bfCard = `
-      <div class="arrecadacao-card" onclick="openBuffetPanel()">
-        <div class="arrecadacao-card-name">🍽️ Buffet</div>
+      <div class="arrecadacao-card" onclick="openBuffetPanel()" style="padding-right:64px">
+        <div class="arrecadacao-card-name">Buffet</div>
+        <div class="total-icon" style="position:absolute;right:18px;top:50%;transform:translateY(-50%);font-size:30px">🍽️</div>
         <div class="arrecadacao-card-value">${bfFmt(finResumo().bufSaldo)}</div>
         <div class="arrecadacao-card-sub">${bt.alunos ? bt.pessoas + ' pessoas · falta ' + bfFmt(bt.falta) : 'sem lista ainda'}${finResumo().saiuB > 0 ? '<br>saiu ' + bfFmt(finResumo().saiuB) + ' do buffet' : ''}</div>
       </div>`;
@@ -5099,7 +5116,7 @@ const EXPORTED_DATA = ${dataJson};
       html += `<div class="arrecadacoes-wrap">${cards}</div>`;
     }
     // Pix button always at the bottom
-    html += `<div style="padding:10px 16px 0"><button class="btn-pix" onclick="openPixPanel()">
+    if (window.PIX_ENABLED) html += `<div style="padding:10px 16px 0"><button class="btn-pix" onclick="openPixPanel()">
       <span class="pix-dot"></span>
       <span class="pix-icon">💸</span>
       <span class="pix-label">Pix Recebido</span>
@@ -5240,6 +5257,31 @@ const EXPORTED_DATA = ${dataJson};
   initFirebase(FIXED_PROJECT_ID);
 
 </script>
+
+<style>
+/* PDF em uma folha só (A4): classes aplicadas por fitPrintRun() */
+@page { size: A4 portrait; margin: 8mm; }
+body.print-fit { padding-bottom: 0 !important; min-height: 0 !important; }
+body.print-fit .overlay, body.print-fit .rf-overlay, body.print-fit #pixAssignOverlay, body.print-fit #pixDeleteOverlay { display: none !important; }
+body.print-fit .header { position: static !important; }
+body.print-fit .btn-action, body.print-fit .btn-rifas-toggle, body.print-fit .btn-pix, body.print-fit .rf-noprint,
+body.print-fit #syncBadge, body.print-fit .btn-add-entry, body.print-fit .section-actions, body.print-fit .count-btn,
+body.print-fit .entry-delete, body.print-fit .entry-link-btn, body.print-fit .header-actions, body.print-fit .pdf-btn,
+body.print-fit .footer-note { display: none !important; }
+body.print-main #categoriesContainer { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 0 14px; align-items: start; }
+body.print-main .section { break-inside: avoid; }
+body.print-fit table td, body.print-fit table th { padding-top: 3px !important; padding-bottom: 3px !important; }
+body.print-fit .bf-sub { display: none !important; }
+body.print-fit td:last-child { white-space: nowrap; }
+body.print-fit .rv-wrap { max-width: none !important; }
+body.print-buffet > *:not(#buffetPanel) { display: none !important; }
+body.print-buffet #buffetPanel { position: static !important; display: block !important; }
+body.print-buffet #buffetPanelBg, body.print-buffet #buffetPanelHeader { display: none !important; }
+body.print-buffet #buffetPanelContent { position: static !important; width: 100% !important; height: auto !important; max-height: none !important; margin: 0 !important; overflow: visible !important; box-shadow: none !important; }
+body.print-buffet #bf-wrap { padding: 0 !important; }
+body.print-buffet .bf-cols { column-count: 2; column-gap: 14px; }
+body.print-buffet .bf-cols > * { break-inside: avoid; }
+</style>
 
 <style>
 @media print {

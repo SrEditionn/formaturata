@@ -124,9 +124,7 @@
     background: var(--white);
     border-bottom: 1px solid var(--border);
     padding: 20px 20px 16px;
-    position: sticky;
-    top: 0;
-    z-index: 100;
+    position: static;
   }
   .header-top {
     display: flex;
@@ -1369,6 +1367,7 @@
   </div>
   <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px">
     <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button class="btn-action secondary" onclick="exportPDF()">📄 Salvar PDF</button>
       <button class="btn-rifas-toggle btn-buffet-toggle" onclick="openBuffetPanel()">🍽️ buffet</button>
       <button class="btn-rifas-toggle" id="btnRifasToggle" onclick="openRifasPanel()">🎟️ rifas<span class="rifa-live-dot" title="Rifa em andamento"></span></button>
     </div>
@@ -1466,6 +1465,7 @@
   const fmt = v => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
 
   let categories = [];
+  window.PIX_ENABLED = false; // Pix/Mercado Pago desativado (código mantido para uso futuro)
   // ── Estado financeiro compartilhado (declarado cedo: renderTotals roda logo no início) ──
   let bf = { titulo: 'Buffet', pessoas: [], pagamentos: {}, seeded: false };
   let sd = { itens: [] };
@@ -1552,8 +1552,9 @@
     {
       const bt = bfTotais();
       const bfCard = `
-        <div class="arrecadacao-card bf-card" onclick="openBuffetPanel()">
-          <div class="arrecadacao-card-name">🍽️ Buffet</div>
+        <div class="arrecadacao-card bf-card" onclick="openBuffetPanel()" style="padding-right:64px">
+          <div class="arrecadacao-card-name">Buffet</div>
+        <div class="total-icon" style="position:absolute;right:18px;top:50%;transform:translateY(-50%);font-size:30px">🍽️</div>
           <div class="arrecadacao-card-value">${bfFmt(finResumo().bufSaldo)}</div>
           <div class="arrecadacao-card-sub">${bt.alunos ? bt.pessoas + ' pessoas · falta ' + bfFmt(bt.falta) : 'sem lista ainda'}${finResumo().saiuB > 0 ? '<br>saiu ' + bfFmt(finResumo().saiuB) + ' do buffet' : ''}</div>
         </div>`;
@@ -1566,7 +1567,7 @@
       `).join('');
       html += `<div class="arrecadacoes-wrap">${cards}</div>`;
     }
-    html += `<div style="padding:10px 16px 0"><button class="btn-pix" onclick="openPixPanel()">
+    if (window.PIX_ENABLED) html += `<div style="padding:10px 16px 0"><button class="btn-pix" onclick="openPixPanel()">
       <span class="pix-dot"></span>
       <span class="pix-icon">💸</span>
       <span class="pix-label">Pix Recebido</span>
@@ -1643,13 +1644,35 @@
       : categories.map(renderCategory).join('');
   }
 
+
+  // ── PDF em uma folha A4: ajusta largura/zoom para caber tudo em 1 página ──
+  window.fitPrintRun = function(cls) {
+    const b = document.body;
+    b.classList.add('print-fit', cls);
+    const W = 733, H = 1062; // A4 com margem de 8mm, em px CSS
+    const medir = () => { let m = 0; for (const e of b.children) { const cs = getComputedStyle(e); if (cs.position === 'fixed' || cs.display === 'none') continue; m = Math.max(m, e.getBoundingClientRect().bottom + window.scrollY); } return m; };
+    const fit = z => { b.style.zoom = ''; b.style.width = (W / z) + 'px'; return medir() * z <= H * 0.82; };
+    let Z = 1;
+    if (!fit(1)) { // busca binária: maior zoom em que tudo cabe em uma folha
+      let lo = 0.15, hi = 1;
+      for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (fit(mid)) lo = mid; else hi = mid; }
+      Z = lo;
+    }
+    b.style.width = (W / Z) + 'px'; b.style.zoom = Z; b.style.height = (H / Z) + 'px'; b.style.overflow = 'hidden';
+    const done = () => { b.classList.remove('print-fit', cls); b.style.zoom = ''; b.style.width = ''; b.style.height = ''; b.style.overflow = ''; window.removeEventListener('afterprint', done); };
+    if (window.__noPrint) return done; // modo teste
+    window.addEventListener('afterprint', done);
+    window.print();
+  };
+  window.exportPDF = function() { fitPrintRun('print-main'); };
+
   onSnapshot(doc(db, 'formatura', 'dados'), (snap) => {
     categories = snap.exists() ? (snap.data().categories || []) : [];
     render();
     setSyncStatus('saved', '✓ Sincronizado');
   }, () => setSyncStatus('error', '⚠ Sem conexão'));
 
-  onSnapshot(doc(db, 'formatura', 'pix'), (snap) => {
+  if (window.PIX_ENABLED) onSnapshot(doc(db, 'formatura', 'pix'), (snap) => {
     const before = pixSeenIds ? new Set(pixSeenIds) : new Set();
     pixLogs = snap.exists() ? (snap.data().logs || []) : [];
     pixSeenIds = new Set(pixLogs.map(p => p.id));
@@ -2114,5 +2137,109 @@
     try { renderArrecadacoesRow(); } catch (e) {}
   }, () => {});
 </script>
+<style>
+/* PDF em uma folha só (A4): classes aplicadas por fitPrintRun() */
+@page { size: A4 portrait; margin: 8mm; }
+body.print-fit { padding-bottom: 0 !important; min-height: 0 !important; }
+body.print-fit .overlay, body.print-fit .rf-overlay, body.print-fit #pixAssignOverlay, body.print-fit #pixDeleteOverlay { display: none !important; }
+body.print-fit .header { position: static !important; }
+body.print-fit .btn-action, body.print-fit .btn-rifas-toggle, body.print-fit .btn-pix, body.print-fit .rf-noprint,
+body.print-fit #syncBadge, body.print-fit .btn-add-entry, body.print-fit .section-actions, body.print-fit .count-btn,
+body.print-fit .entry-delete, body.print-fit .entry-link-btn, body.print-fit .header-actions, body.print-fit .pdf-btn,
+body.print-fit .footer-note { display: none !important; }
+body.print-main #categoriesContainer { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 0 14px; align-items: start; }
+body.print-main .section { break-inside: avoid; }
+body.print-fit table td, body.print-fit table th { padding-top: 3px !important; padding-bottom: 3px !important; }
+body.print-fit .bf-sub { display: none !important; }
+body.print-fit td:last-child { white-space: nowrap; }
+body.print-fit .rv-wrap { max-width: none !important; }
+body.print-buffet > *:not(#buffetPanel) { display: none !important; }
+body.print-buffet #buffetPanel { position: static !important; display: block !important; }
+body.print-buffet #buffetPanelBg, body.print-buffet #buffetPanelHeader { display: none !important; }
+body.print-buffet #buffetPanelContent { position: static !important; width: 100% !important; height: auto !important; max-height: none !important; margin: 0 !important; overflow: visible !important; box-shadow: none !important; }
+body.print-buffet #bf-wrap { padding: 0 !important; }
+body.print-buffet .bf-cols { column-count: 2; column-gap: 14px; }
+body.print-buffet .bf-cols > * { break-inside: avoid; }
+</style>
+<style>
+@media print {
+  /* ── Modo claro para PDF/impressão ── */
+  :root {
+    --bg: #ffffff !important;
+    --white: #f8f8f8 !important;
+    --surface: #f0f0f0 !important;
+    --text: #111111 !important;
+    --muted: #555555 !important;
+    --border: #dddddd !important;
+    --green: #059669 !important;
+    --accent: #7c3aed !important;
+    --shadow: 0 2px 8px rgba(0,0,0,.1) !important;
+  }
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  .header {
+    position: static !important;
+    background: #ffffff !important;
+    border-bottom: 2px solid #e5e7eb !important;
+    padding-bottom: 12px !important;
+  }
+  .header-title { color: #111111 !important; }
+  .header-sub { color: #6b7280 !important; }
+  .total-card.main {
+    background: #f3f0ff !important;
+    border: 1.5px solid #c4b5fd !important;
+    color: #111111 !important;
+  }
+  .total-label { color: #6b7280 !important; }
+  .total-value { color: #1e1040 !important; }
+  .total-sub { color: #6b7280 !important; }
+  .section {
+    background: #ffffff !important;
+    border: 1.5px solid #e5e7eb !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .section-title { color: #111111 !important; }
+  .section-total { color: #059669 !important; }
+  .entry-row { border-bottom: 1px solid #f3f4f6 !important; }
+  .entry-desc { color: #111111 !important; }
+  .entry-val { color: #059669 !important; }
+  .arrecadacao-card {
+    background: #f0fdf4 !important;
+    border: 1.5px solid #86efac !important;
+    color: #111111 !important;
+  }
+  .arrecadacao-card-name { color: #374151 !important; }
+  .arrecadacao-card-value { color: #059669 !important; }
+  /* Ocultar elementos desnecessários no PDF */
+  #syncBadge, .header-actions, .btn-add-entry, .section-actions,
+  .count-btn, .entry-delete, #logsPanel, .entry-link-btn,
+  .btn-rifas-toggle, .btn-pix, .btn-action { display: none !important; }
+}
+
+/* PDF da rifa em andamento: imprime só o painel da rifa */
+@media print {
+  .rf-noprint { display: none !important; }
+  body.print-rifa { overflow: visible !important; height: auto !important; }
+  body.print-rifa > *:not(#rifasPanel) { display: none !important; }
+  body.print-rifa #rifasPanel { position: static !important; display: block !important; }
+  body.print-rifa #rifasPanelBg, body.print-rifa #rifasPanelHeader { display: none !important; }
+  body.print-rifa #rifasPanelContent { width: 100% !important; height: auto !important; margin: 0 !important; overflow: visible !important; box-shadow: none !important; background: #fff !important; }
+  body.print-rifa .rifas-tab-content:not(.active) { display: none !important; }
+  body.print-rifa .rifas-tab-content.active { display: block !important; padding: 0 !important; }
+  body.print-rifa .rifa-card, body.print-rifa .rifa-table-wrap { break-inside: avoid; }
+
+  /* PDF do buffet */
+  body.print-buffet { overflow: visible !important; height: auto !important; }
+  body.print-buffet > *:not(#buffetPanel) { display: none !important; }
+  body.print-buffet #buffetPanel { position: static !important; display: block !important; }
+  body.print-buffet #buffetPanelBg, body.print-buffet #buffetPanelHeader { display: none !important; }
+  body.print-buffet #buffetPanelContent { width: 100% !important; height: auto !important; margin: 0 !important; overflow: visible !important; box-shadow: none !important; background: #fff !important; }
+  body.print-buffet #bf-wrap { padding: 0 !important; }
+  body.print-buffet .rifa-card, body.print-buffet .rifa-table-wrap { break-inside: avoid; }
+}
+</style>
 </body>
 </html>

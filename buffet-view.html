@@ -76,9 +76,7 @@
     background: var(--white);
     border-bottom: 1px solid var(--border);
     padding: 20px 20px 16px;
-    position: sticky;
-    top: 0;
-    z-index: 100;
+    position: static;
   }
   .header-top {
     display: flex;
@@ -190,6 +188,8 @@
   .header-sub { margin-bottom: 0; }
   .rifa-cards { margin-bottom: 18px; }
 
+  .pdf-btn { margin-top: 12px; background: #1C1C1E; color: #fff; border: 1.5px solid #3a3a45; border-radius: 12px; padding: 9px 16px; font: 700 12px 'Plus Jakarta Sans', sans-serif; cursor: pointer; }
+  .pdf-btn:hover { opacity: .85; }
   .bf-sub { font-size: .66rem; color: var(--muted); padding-left: 14px; margin-top: 2px; }
 </style>
 </head>
@@ -205,6 +205,7 @@
     <div>
       <div class="header-title">🍽️ Controle do <span>Buffet</span></div>
       <div class="header-sub">Site by @eijordanofc · somente leitura</div>
+      <button class="pdf-btn" onclick="exportPDF()">📄 Salvar PDF</button>
     </div>
   </div>
 </div>
@@ -233,6 +234,28 @@
   const db = getFirestore(app);
 
   const fmt = v => 'R$ ' + Number(v || 0).toFixed(2).replace('.', ',');
+
+
+  // ── PDF em uma folha A4: ajusta largura/zoom para caber tudo em 1 página ──
+  window.fitPrintRun = function(cls) {
+    const b = document.body;
+    b.classList.add('print-fit', cls);
+    const W = 733, H = 1062; // A4 com margem de 8mm, em px CSS
+    const medir = () => { let m = 0; for (const e of b.children) { const cs = getComputedStyle(e); if (cs.position === 'fixed' || cs.display === 'none') continue; m = Math.max(m, e.getBoundingClientRect().bottom + window.scrollY); } return m; };
+    const fit = z => { b.style.zoom = ''; b.style.width = (W / z) + 'px'; return medir() * z <= H * 0.82; };
+    let Z = 1;
+    if (!fit(1)) { // busca binária: maior zoom em que tudo cabe em uma folha
+      let lo = 0.15, hi = 1;
+      for (let i = 0; i < 14; i++) { const mid = (lo + hi) / 2; if (fit(mid)) lo = mid; else hi = mid; }
+      Z = lo;
+    }
+    b.style.width = (W / Z) + 'px'; b.style.zoom = Z; b.style.height = (H / Z) + 'px'; b.style.overflow = 'hidden';
+    const done = () => { b.classList.remove('print-fit', cls); b.style.zoom = ''; b.style.width = ''; b.style.height = ''; b.style.overflow = ''; window.removeEventListener('afterprint', done); };
+    if (window.__noPrint) return done; // modo teste
+    window.addEventListener('afterprint', done);
+    window.print();
+  };
+  window.exportPDF = function() { fitPrintRun('print-buffet'); };
 
   function setSyncStatus(state, text) {
     const badge = document.getElementById('syncBadge');
@@ -359,5 +382,23 @@
 
   render();
 </script>
+<style>
+@page { size: A4 portrait; margin: 8mm; }
+body.print-fit { padding-bottom: 0 !important; min-height: 0 !important; }
+body.print-fit .pdf-btn, body.print-fit #syncBadge, body.print-fit .footer-note { display: none !important; }
+body.print-fit .header { position: static !important; }
+body.print-fit table td, body.print-fit table th { padding-top: 3px !important; padding-bottom: 3px !important; }
+body.print-fit .bf-sub { display: none !important; }
+body.print-fit td:last-child { white-space: nowrap; }
+body.print-fit .rv-wrap { max-width: none !important; }
+@media print {
+  :root { --bg:#fff !important; --white:#f8f8f8 !important; --surface:#f0f0f0 !important; --text:#111 !important; --muted:#555 !important; --border:#ddd !important; --green:#059669 !important; --accent:#7c3aed !important; }
+  body { background:#fff !important; color:#111 !important; }
+  .header { background:#fff !important; border-bottom:2px solid #e5e7eb !important; }
+  .header-title, .rifa-card-value:not([style*="color"]) { color:#111 !important; }
+  .rifa-card, .rifa-table-wrap, .rv-section { break-inside: avoid; }
+  .pdf-btn, #syncBadge, .footer-note { display:none !important; }
+}
+</style>
 </body>
 </html>
