@@ -1524,7 +1524,7 @@
   function renderTotals() {
     const R = finResumo();
     const pending = pendingCashTotal();
-    const sub = R.saiu > 0 ? `arrecadado ${fmt(R.entradas + R.buffet)} · saiu ${fmt(R.saiu)}` : `Tabela ${fmt(R.entradas)} + Buffet ${fmt(R.buffet)}`;
+    const sub = `sem buffet ${fmt(R.tabSaldo)}`;
     document.getElementById('totalsRow').innerHTML = `
       <div class="total-card main">
         <div>
