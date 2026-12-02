@@ -3282,7 +3282,7 @@ const EXPORTED_DATA = ${dataJson};
         if (snap.exists()) {
           rfStore[k] = rifa2Normalizar(snap.data());
           if (k === rfCur) rifa2 = rfStore[k];
-        } else if (k === 'namorados' && snap.metadata && snap.metadata.fromCache) {
+        } else if (snap.metadata && snap.metadata.fromCache) {
           return; // ainda sem resposta do servidor: não semear por cima de dados reais
         }
         rifa2AplicarSeed(k);
