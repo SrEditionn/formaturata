@@ -906,6 +906,9 @@
   .sd-mini { font-size: .68rem; color: var(--muted); margin-top: 1px; }
   .sd-toast { margin: 0 0 10px; padding: 8px 10px; border-radius: 10px; background: rgba(248,113,113,.1); color: #F87171; font-size: .78rem; font-weight: 700; }
   .sd-item { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px; margin-bottom: 12px; }
+  .sd-item.dragging { opacity: .5; }
+  .sd-item.drag-over { transform: scale(1.01); }
+  .sd-placeholder { border: 2px dashed var(--accent); border-radius: 14px; background: var(--accent-light); margin-bottom: 12px; box-sizing: border-box; }
   .sd-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
   .sd-name { font-weight: 700; font-size: .95rem; }
   .sd-sub { font-size: .72rem; color: var(--muted); margin-top: 2px; }
@@ -4874,8 +4877,9 @@ const EXPORTED_DATA = ${dataJson};
         <button class="rf-pill" onclick="sdOpenSaida('${it.id}')">➕ saída</button>
         <button class="rf-pill rf-pill-gear" onclick="sdOpenItem('${it.id}')">⚙️ item</button>
       </div>`;
-    return `<div class="sd-item">
-      <div class="sd-head"><div><div class="sd-name">${sdEsc(it.nome)}</div><div class="sd-sub">${sub}</div></div><div class="sd-val">− ${sdFmt(pago)}</div></div>
+    const grip = SD_RO ? '' : `<button class="drag-handle rf-noprint" title="Arraste para reordenar" ontouchstart="onSdTouchStart(event,'${it.id}')" onmousedown="event.stopPropagation()">⠿</button>`;
+    return `<div class="sd-item" data-sd="${it.id}"${SD_RO ? '' : ` draggable="true" ondragstart="onSdDragStart(event,'${it.id}')" ondragover="onSdDragOver(event)" ondragleave="onSdDragLeave(event)" ondrop="onSdDrop(event,'${it.id}')" ondragend="onSdDragEnd()"`}>
+      <div class="sd-head"><div style="display:flex;gap:10px;align-items:flex-start">${grip}<div><div class="sd-name">${sdEsc(it.nome)}</div><div class="sd-sub">${sub}</div></div></div><div class="sd-val">− ${sdFmt(pago)}</div></div>
       ${bar}${rows || '<div class="sd-sub" style="margin-top:8px">Nenhuma saída registrada ainda.</div>'}${acoes}
     </div>`;
   }
@@ -4917,6 +4921,69 @@ const EXPORTED_DATA = ${dataJson};
     }, () => {});
   }
   window._startSaidasSync = startSaidasSync;
+
+
+  // Reordenar saídas (arrastar pela alça ⠿, igual às entradas)
+  let dragSdId = null;
+  function sdMove(fromId, toId) {
+    if (!fromId || !toId || fromId === toId) return;
+    const f = sd.itens.findIndex(i => i.id === fromId), t = sd.itens.findIndex(i => i.id === toId);
+    if (f < 0 || t < 0) return;
+    const [m] = sd.itens.splice(f, 1);
+    sd.itens.splice(t, 0, m);
+    logAction('edit', `🔀 Saída reordenada: "${m.nome}" movida para posição ${t + 1}`);
+    sdCommit();
+  }
+  window.onSdDragStart = function(e, id) { dragSdId = id; e.target.closest('.sd-item').classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', id); } catch (er) {} };
+  window.onSdDragOver = function(e) { e.preventDefault(); const el = e.target.closest('.sd-item'); if (el && dragSdId && el.dataset.sd !== dragSdId) el.classList.add('drag-over'); };
+  window.onSdDragLeave = function(e) { const el = e.target.closest('.sd-item'); if (el) el.classList.remove('drag-over'); };
+  window.onSdDrop = function(e, id) { e.preventDefault(); const f = dragSdId; dragSdId = null; sdMove(f, id); };
+  window.onSdDragEnd = function() { document.querySelectorAll('.sd-item').forEach(s => s.classList.remove('dragging', 'drag-over')); dragSdId = null; };
+
+  window.onSdTouchStart = function(e, id) {
+    e.preventDefault();
+    const el = e.target.closest('.sd-item');
+    const container = el.parentNode;
+    const rect = el.getBoundingClientRect();
+    el.classList.add('dragging');
+    const ph = document.createElement('div');
+    ph.className = 'sd-placeholder';
+    ph.style.height = rect.height + 'px';
+    container.insertBefore(ph, el);
+    container.removeChild(el);
+    document.body.appendChild(el);
+    Object.assign(el.style, { position: 'fixed', left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', zIndex: '500', pointerEvents: 'none', margin: '0' });
+    const startY = e.touches[0].clientY, startTop = rect.top;
+    function onMove(ev) {
+      ev.preventDefault();
+      const y = ev.touches[0].clientY;
+      el.style.top = (startTop + (y - startY)) + 'px';
+      const under = document.elementFromPoint(ev.touches[0].clientX, y);
+      const other = under ? under.closest('.sd-item') : null;
+      if (other && other !== el && other.parentNode === ph.parentNode) {
+        const r = other.getBoundingClientRect();
+        other.parentNode.insertBefore(ph, y < r.top + r.height / 2 ? other : other.nextSibling);
+      }
+    }
+    function onEnd() {
+      document.removeEventListener('touchmove', onMove);
+      document.removeEventListener('touchend', onEnd);
+      document.removeEventListener('touchcancel', onEnd);
+      const ordem = Array.from(ph.parentNode.children).map(c => c === ph ? id : c.dataset && c.dataset.sd).filter(Boolean);
+      if (el.parentNode) el.parentNode.removeChild(el);
+      if (ph.parentNode) ph.parentNode.removeChild(ph);
+      const antes = sd.itens.map(i => i.id).join();
+      sd.itens.sort((a, b) => ordem.indexOf(a.id) - ordem.indexOf(b.id));
+      if (sd.itens.map(i => i.id).join() !== antes) {
+        const m = sd.itens.find(i => i.id === id);
+        logAction('edit', `🔀 Saída reordenada: "${m.nome}" movida para posição ${sd.itens.indexOf(m) + 1}`);
+      }
+      sdCommit();
+    }
+    document.addEventListener('touchmove', onMove, { passive: false });
+    document.addEventListener('touchend', onEnd);
+    document.addEventListener('touchcancel', onEnd);
+  };
 
   window.sdCloseModal = function(ev, id, force) {
     if (!force && ev && ev.target !== $sd(id)) return;
