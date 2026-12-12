@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import sharp from 'sharp';
+import { CHUNK_BYTES, createAdmin } from '../netlify/functions/_fotos/admin.mjs';
+import { buildPreview } from '../scripts/fotos-imagem.mjs';
 import { createApp } from '../netlify/functions/_fotos/core.mjs';
 
 const SITE = 'https://ta3.example.app';
@@ -9,13 +12,18 @@ const A = 'aaaaaaaaaaaa', B = 'bbbbbbbbbbbb', C = 'cccccccccccc';
 
 function memStore() {
   const m = new Map();
+  const versions = new Map();
   return {
     m,
     async getJSON(k) { return m.has(k) ? structuredClone(m.get(k)) : null; },
+    async getJSONEntry(k) { return m.has(k) ? { data: structuredClone(m.get(k)), etag: versions.get(k) } : null; },
     async setJSON(k, v, o = {}) {
-      if (o.onlyIfNew && m.has(k)) return { modified: false };
-      m.set(k, structuredClone(v)); return { modified: true };
+      if ((o.onlyIfNew && m.has(k)) || (o.onlyIfMatch && versions.get(k) !== o.onlyIfMatch)) return { modified: false };
+      m.set(k, structuredClone(v)); versions.set(k, crypto.randomUUID()); return { modified: true };
     },
+    async set(k, v, options = {}) { return this.setJSON(k, v, options); },
+    async delete(k) { m.delete(k); },
+    async getBuffer(k) { return m.get(k) ?? null; },
     async getStream(k) {
       if (!m.has(k)) return null;
       return new Response(m.get(k)).body;
@@ -46,7 +54,7 @@ function fakeMP() {
 }
 
 function setup() {
-  const stores = { meta: memStore(), orders: memStore(), originals: memStore() };
+  const stores = { meta: memStore(), orders: memStore(), originals: memStore(), previews: memStore(), staging: memStore() };
   stores.meta.m.set('catalogo', { fotos: [A, B, C].map((id) => ({ id })) });
   for (const id of [A, B, C]) stores.originals.m.set(id, `JPG-ORIGINAL-${id}`);
   const mp = fakeMP();
@@ -317,4 +325,73 @@ test('assinatura confere com o exemplo do formato oficial (id:..;request-id:..;t
     headers: { 'x-signature': `ts=1781009491,v1=${v1}`, 'x-request-id': '4ed4fa2b-0b31-42ec-a62f-ad793c486c59' }, body: '{}',
   }));
   assert.equal(res.status, 200); // assinatura aceita (pagamento 123456 não existe → ignorado)
+});
+
+test('cupom altera o valor do pagamento e preserva o download por pedido', async () => {
+  const ctx = setup();
+  ctx.stores.meta.m.set('cupons', [{ code: 'TURMA20', active: true, kind: 'percent', value: 20 }]);
+  const quote = await ctx.app.cupom(post('/api/fotos/cupom', { ids: [A, B], cupom: 'turma20' }));
+  assert.equal((await quote.json()).totalCents, 800);
+  assert.equal((await ctx.app.checkout(post('/api/fotos/checkout', { ids: [A, B], cupom: 'TURMA20', totalComCupom: 801 }))).status, 409);
+  const res = await ctx.app.checkout(post('/api/fotos/checkout', { ids: [A, B], cupom: 'TURMA20', totalComCupom: 800, total: 1 }));
+  const { orderId } = await res.json();
+  assert.equal(ctx.mp.prefs[0].body.items[0].unit_price, 8);
+  pay(ctx, orderId, { transaction_amount: 8 });
+  await ctx.app.webhook(signedWebhook(9001));
+  const headers = { cookie: cookieOf(res) };
+  assert.equal((await ctx.app.download(get('/api/fotos/download?o=' + orderId + '&p=' + A, headers))).status, 200);
+  assert.equal((await ctx.app.download(get('/api/fotos/download?o=' + orderId + '&p=' + C, headers))).status, 404);
+});
+
+test('cupom inativo e código de um checkout não criam pagamento indevido', async () => {
+  const ctx = setup();
+  assert.equal((await ctx.app.checkout(post('/api/fotos/checkout', { ids: [A], cupom: 'TURMA20' }))).status, 400);
+  ctx.stores.meta.m.set('cupons', [{ code: 'PESSOA1', active: true, single: true, kind: 'fixed', value: 100 }]);
+  const req = () => post('/api/fotos/checkout', { ids: [A], cupom: 'PESSOA1' });
+  const results = await Promise.all([ctx.app.checkout(req()), ctx.app.checkout(req())]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+  assert.equal((await ctx.app.checkout(req())).status, 400);
+});
+
+test('painel protege os cupons e publica somente a prévia marcada sem alterar o original', async () => {
+  const ctx = setup();
+  const secret = 'uma-senha-longa-para-este-teste';
+  const admin = createAdmin({ stores: ctx.stores, secret, buildPreview });
+  const api = '/api/fotos/admin?acao=';
+  const coupon = { code: 'AMIGO', active: true, kind: 'fixed', value: 100 };
+  assert.equal((await admin(post(api + 'cupom', coupon))).status, 401);
+  const login = await admin(post(api + 'entrar', { token: secret }));
+  assert.equal(login.status, 200);
+  const headers = { cookie: cookieOf(login) };
+  assert.equal((await admin(post(api + 'cupom', coupon, { ...headers, origin: 'https://example.net' }))).status, 403);
+  assert.equal((await admin(post(api + 'cupom', coupon, headers))).status, 200);
+  assert.equal((await (await admin(get(api + 'dados', headers))).json()).cupons.some(c => c.code === 'AMIGO' && c.active), true);
+
+  const jpeg = await sharp({ create: { width: 900, height: 600, channels: 3, background: '#dddddd' } }).jpeg().toBuffer();
+  const original = Buffer.concat([jpeg, Buffer.alloc(CHUNK_BYTES)]);
+  const uploadId = 'a'.repeat(32);
+  const details = { parts: 2, size: original.length };
+  const missing = await admin(post(api + 'publicar&id=' + uploadId, details, headers));
+  assert.equal(missing.status, 409);
+  for (let i = 0; i < details.parts; i++) {
+    const part = original.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES);
+    const sent = await admin(new Request(SITE + api + 'parte&id=' + uploadId + '&parte=' + i, {
+      method: 'POST', headers: { ...headers, origin: SITE }, body: part,
+    }));
+    assert.equal(sent.status, 200);
+  }
+  const published = await admin(post(api + 'publicar&id=' + uploadId, details, headers));
+  assert.equal(published.status, 200);
+  const cats = await (await ctx.app.catalogo(get('/api/fotos/catalogo'))).json();
+  assert.equal(cats.fotos.length, 4);
+  const photo = cats.fotos.at(-1);
+  assert.deepEqual([photo.w, photo.h, photo.painel], [500, 333, true]);
+  assert.deepEqual(Buffer.from(ctx.stores.originals.m.get(photo.id)), original);
+  const image = await ctx.app.previa(get('/api/fotos/previa?p=' + photo.id));
+  assert.equal(image.status, 200);
+  const preview = Buffer.from(await image.arrayBuffer());
+  assert.equal((await sharp(preview).metadata()).width, 500);
+  const { data } = await sharp(preview).raw().toBuffer({ resolveWithObject: true });
+  assert.ok(data.some(value => value < 200) && data.some(value => value > 230));
+  assert.equal(ctx.stores.staging.m.size, 0);
 });

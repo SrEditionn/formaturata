@@ -3,7 +3,10 @@
   "private": true,
   "description": "Site da formatura. As dependências abaixo são usadas só pelas funções da página /fotos.",
   "dependencies": {
-    "@netlify/blobs": "^10.7.13"
+    "@fontsource/plus-jakarta-sans": "^5.3.1",
+    "@netlify/blobs": "^10.7.13",
+    "opentype.js": "^2.0.2",
+    "sharp": "^0.35.6"
   },
   "scripts": {
     "test": "node --test tests/fotos.test.mjs"

@@ -4,10 +4,11 @@
 
 import crypto from 'node:crypto';
 
-export const PRICE_CENTS = 500; // R$ 5,00 por foto — o preço só existe aqui, no servidor
+import { PHOTO_ID_RE, PRICE_CENTS, quoteOrder, readCatalog } from './ofertas.mjs';
+
+export { PRICE_CENTS };
 export const MAX_PHOTOS = 150;
 
-const PHOTO_ID_RE = /^[0-9a-f]{12}$/;
 const ORDER_ID_RE = /^[A-Za-z0-9_-]{16}$/;
 const REF_PREFIX = 'foto_'; // marca os pagamentos das fotos (o financeiro ignora esse prefixo)
 const PAYMENT_ID_RE = /^\d{3,20}$/;
@@ -115,34 +116,70 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
     return { applied: false, reason: 'status:' + st };
   }
 
-  // ───────────── POST /api/fotos/checkout ─────────────
-  async function checkout(req) {
-    if (req.method !== 'POST') return json(405, { error: 'metodo' });
+  async function readQuote(req) {
+    if (req.method !== 'POST') return failure(405, { error: 'metodo' });
     const origin = req.headers.get('origin');
     if (origin) {
       let same = false;
       try { same = new URL(origin).host === new URL(req.url).host; } catch { /* inválido */ }
-      if (!same) return json(403, { error: 'origem' });
+      if (!same) return failure(403, { error: 'origem' });
     }
-    if (!(req.headers.get('content-type') || '').includes('application/json')) return json(415, { error: 'formato' });
+    if (!(req.headers.get('content-type') || '').includes('application/json')) return failure(415, { error: 'formato' });
 
     let body;
-    try { body = await req.json(); } catch { return json(400, { error: 'json' }); }
-    if (!body || !Array.isArray(body.ids)) return json(400, { error: 'ids' });
-    if (body.ids.length > 1000) return json(400, { error: 'muitas_fotos' });
+    try { body = await req.json(); } catch { return failure(400, { error: 'json' }); }
+    if (!body || !Array.isArray(body.ids)) return failure(400, { error: 'ids' });
+    if (body.ids.length > 1000) return failure(400, { error: 'muitas_fotos' });
 
     // Valida o formato, remove duplicatas e ignora qualquer preço enviado pelo navegador
     const ids = [...new Set(body.ids.map(String))];
-    if (!ids.length) return json(400, { error: 'sem_fotos' });
-    if (ids.length > MAX_PHOTOS) return json(400, { error: 'muitas_fotos' });
-    if (!ids.every((i) => PHOTO_ID_RE.test(i))) return json(400, { error: 'foto_invalida' });
+    if (!ids.length) return failure(400, { error: 'sem_fotos' });
+    if (ids.length > MAX_PHOTOS) return failure(400, { error: 'muitas_fotos' });
+    if (!ids.every((i) => PHOTO_ID_RE.test(i))) return failure(400, { error: 'foto_invalida' });
 
-    const catalogo = await meta.getJSON('catalogo');
-    const known = new Set((catalogo?.fotos || []).map((f) => f.id));
-    if (!ids.every((i) => known.has(i))) return json(400, { error: 'foto_invalida' });
+    const quote = await quoteOrder(stores, ids, body.cupom);
+    if (quote.error) return failure(400, quote);
+    if (body.totalComCupom !== undefined && quote.amountCents !== body.totalComCupom) {
+      return failure(409, { error: 'cupom_valor_alterado' });
+    }
+    return { ids, ...quote };
+  }
 
+  function failure(status, data) { return { response: json(status, data) }; }
+
+  async function cupom(req) {
+    const quote = await readQuote(req);
+    if (quote.response) return quote.response;
+    return json(200, {
+      totalCents: quote.amountCents,
+      discountCents: quote.discountCents,
+      code: quote.coupon?.code,
+    });
+  }
+
+  async function catalogo(req) {
+    if (req.method !== 'GET') return json(405, { error: 'metodo' });
+    return json(200, await readCatalog(meta));
+  }
+
+  async function previa(req) {
+    if (req.method !== 'GET') return json(405, { error: 'metodo' });
+    const id = new URL(req.url).searchParams.get('p');
+    const stream = PHOTO_ID_RE.test(id || '') ? await stores.previews.getStream(id) : null;
+    if (!stream) return json(404, { error: 'nao_encontrado' });
+    return new Response(stream, { headers: {
+      'content-type': 'image/jpeg',
+      'cache-control': 'public, max-age=31536000, immutable',
+      'x-robots-tag': 'noindex, nofollow, noarchive',
+      'x-content-type-options': 'nosniff',
+    } });
+  }
+
+  async function checkout(req) {
+    const quote = await readQuote(req);
+    if (quote.response) return quote.response;
+    const { ids, amountCents, discountCents, coupon } = quote;
     const count = ids.length;
-    const amountCents = count * PRICE_CENTS;
     const orderId = crypto.randomBytes(12).toString('base64url');
     const token = crypto.randomBytes(32).toString('base64url');
     const site = (env.FOTOS_SITE_URL || env.URL || new URL(req.url).origin).replace(/\/$/, '');
@@ -157,8 +194,8 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
           items: [{
             id: 'fotos-formatura',
             title: count === 1 ? 'Foto da Formatura' : `Fotos da Formatura (${count})`,
-            quantity: count,
-            unit_price: PRICE_CENTS / 100,
+            quantity: discountCents ? 1 : count,
+            unit_price: (discountCents ? amountCents : PRICE_CENTS) / 100,
             currency_id: 'BRL',
           }],
           external_reference: REF_PREFIX + orderId,
@@ -183,11 +220,18 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
       tokenHash: sha256(token),
       ids,
       amountCents,
+      discountCents,
+      ...(coupon ? { coupon: coupon.code } : {}),
       currency: 'BRL',
       preferenceId: pref.id,
       initPoint: pref.init_point,
       createdAt: now(),
     });
+
+    if (coupon?.single) {
+      const claim = await orders.setJSON('cupom/' + coupon.code, { orderId, at: now() }, { onlyIfNew: true });
+      if (!claim.modified) return json(409, { error: 'cupom_invalido' });
+    }
 
     return json(200, { orderId, token, url: pref.init_point, count, totalCents: amountCents },
       { 'set-cookie': orderCookie(orderId, token) });
@@ -315,5 +359,5 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
     }
   }
 
-  return { checkout, pedido, download, webhook, _reconcile: reconcile, _orderState: orderState };
+  return { checkout, pedido, download, webhook, cupom, catalogo, previa, _reconcile: reconcile, _orderState: orderState };
 }
