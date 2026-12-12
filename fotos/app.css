@@ -87,3 +87,18 @@ body.no-bar .toast{bottom:24px}
 .toast[hidden]{display:none}
 .h2s{font-size:15px;font-weight:800;margin:18px 2px 8px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+.coupon{width:min(100% - 28px,1020px);margin:0 auto 5px;font-size:.9rem}
+.coupon summary{cursor:pointer}
+.coupon form{margin-top:8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.coupon p{margin:4px 0}
+.coupon input,.admin-wrap input,.admin-wrap select{background:#17171f;color:#fafafa;border:1px solid #555565;border-radius:8px;padding:8px 10px;font:inherit;min-width:0}
+.coupon input{width:min(190px,100%)}
+.admin-wrap{max-width:740px;padding-bottom:28px}
+.admin-wrap a{color:inherit}
+.admin-panel{background:#191920;border:1px solid #3a3a48;border-radius:14px;padding:16px;margin:16px 0}
+.admin-panel form,form.admin-panel{display:grid;gap:10px}
+form.admin-panel[hidden]{display:none}
+.admin-panel form .btn,form.admin-panel .btn,.admin-panel .pill{justify-self:start}
+.admin-panel .check{display:flex;align-items:center;gap:8px}
+.coupon-list{display:flex;flex-wrap:wrap;gap:8px;list-style:none;padding:0}

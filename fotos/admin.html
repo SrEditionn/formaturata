@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <title>Gerenciar fotos da formatura</title>
+  <link rel="stylesheet" href="/fotos/app.css">
+  <script src="/fotos/admin.js" defer></script>
+</head>
+<body>
+<main class="wrap admin-wrap">
+  <header class="top"><h1>Gerenciar fotos da formatura</h1><a href="/fotos">Ver galeria</a></header>
+  <form id="login" class="admin-panel">
+    <label for="senha">Senha do painel</label>
+    <input id="senha" type="password" autocomplete="current-password" required>
+    <button class="btn" type="submit">Entrar</button>
+  </form>
+  <p id="status" role="status"></p>
+  <div id="painel" hidden>
+    <button class="pill" type="button" id="sair">Sair</button>
+    <section class="admin-panel">
+      <h2>Cupons</h2>
+      <ul id="cupons" class="coupon-list"></ul>
+      <form id="formCupom">
+        <label for="codigo">Código</label>
+        <input id="codigo" maxlength="24" autocomplete="off" autocapitalize="characters" required>
+        <label for="tipo">Tipo de desconto</label>
+        <select id="tipo"><option value="percent">Porcentagem</option><option value="fixed">Valor em reais</option></select>
+        <label for="valor">Desconto</label>
+        <input id="valor" type="number" inputmode="decimal" min="1" max="99" step="1" required>
+        <label class="check"><input id="ativo" type="checkbox" checked> Cupom ativo</label>
+        <label class="check"><input id="unico" type="checkbox"> Usar em apenas um checkout</label>
+        <button class="btn" type="submit">Salvar cupom</button>
+        <button class="pill" type="button" id="novo">Novo cupom</button>
+      </form>
+    </section>
+    <section class="admin-panel">
+      <h2>Adicionar fotos</h2>
+      <p id="totalFotos"></p>
+      <form id="upload">
+        <label for="arquivos">Escolha os JPGs originais (até 18 MB por foto)</label>
+        <input id="arquivos" type="file" accept=".jpg,.jpeg,image/jpeg" multiple required>
+        <button class="btn" type="submit">Enviar e publicar fotos</button>
+      </form>
+      <p id="progresso" role="status"></p>
+      <ul id="resultados"></ul>
+    </section>
+  </div>
+</main>
+</body>
+</html>

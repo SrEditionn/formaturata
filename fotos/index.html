@@ -13,7 +13,6 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap">
-<link rel="preload" href="/fotos/catalogo.json" as="fetch" crossorigin="anonymous">
 <link rel="stylesheet" href="/fotos/app.css">
 </head>
 <body>
@@ -47,6 +46,15 @@
 </div>
 
 <div class="bar" id="bar">
+  <details class="coupon" id="couponBox">
+    <summary>Tenho um cupom</summary>
+    <form id="couponForm">
+      <label for="couponCode">Código do cupom</label>
+      <input id="couponCode" maxlength="24" autocomplete="off" autocapitalize="characters" required>
+      <button class="pill" type="submit" id="couponApply">Aplicar</button>
+    </form>
+    <p id="couponStatus" role="status"></p>
+  </details>
   <div class="in">
     <div class="sum" id="sum">Toque nas fotos para selecionar</div>
     <div style="display:flex;align-items:center;gap:6px">
