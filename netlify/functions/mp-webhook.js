@@ -82,6 +82,11 @@ exports.handler = async function (event) {
     const payment = await mpFetch(`https://api.mercadopago.com/v1/payments/${paymentId}`);
     console.log('[mp-webhook] status:', payment.status, '| método:', payment.payment_method_id);
 
+    // Pagamentos da página /fotos têm outro fluxo (fotos-webhook) e não entram no financeiro
+    if (String(payment.external_reference || '').startsWith('foto_')) {
+      return { statusCode: 200, body: 'ok (ignorado: pagamento de fotos)' };
+    }
+
     if (payment.status !== 'approved') {
       return { statusCode: 200, body: 'ok (ignorado: status=' + payment.status + ')' };
     }

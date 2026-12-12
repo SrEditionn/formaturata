@@ -1,0 +1,11 @@
+{
+  "name": "formaturata",
+  "private": true,
+  "description": "Site da formatura. As dependências abaixo são usadas só pelas funções da página /fotos.",
+  "dependencies": {
+    "@netlify/blobs": "^10.7.13"
+  },
+  "scripts": {
+    "test": "node --test tests/fotos.test.mjs"
+  }
+}

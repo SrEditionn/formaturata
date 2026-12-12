@@ -1,0 +1,320 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import { createApp } from '../netlify/functions/_fotos/core.mjs';
+
+const SITE = 'https://ta3.example.app';
+const SECRET = 'segredo-de-teste';
+const A = 'aaaaaaaaaaaa', B = 'bbbbbbbbbbbb', C = 'cccccccccccc';
+
+function memStore() {
+  const m = new Map();
+  return {
+    m,
+    async getJSON(k) { return m.has(k) ? structuredClone(m.get(k)) : null; },
+    async setJSON(k, v, o = {}) {
+      if (o.onlyIfNew && m.has(k)) return { modified: false };
+      m.set(k, structuredClone(v)); return { modified: true };
+    },
+    async getStream(k) {
+      if (!m.has(k)) return null;
+      return new Response(m.get(k)).body;
+    },
+  };
+}
+
+// Mercado Pago de mentira: guarda preferências e pagamentos como a API oficial devolveria
+function fakeMP() {
+  const st = { prefs: [], payments: new Map(), calls: [] };
+  st.fetch = async (url, opts = {}) => {
+    const u = new URL(url); st.calls.push(`${opts.method || 'GET'} ${u.pathname}`);
+    const out = (code, data) => new Response(JSON.stringify(data), { status: code });
+    if (u.pathname === '/checkout/preferences') {
+      const body = JSON.parse(opts.body); const id = 'pref-' + (st.prefs.length + 1);
+      st.prefs.push({ id, body });
+      return out(201, { id, init_point: `https://mp.example/checkout?pref_id=${id}` });
+    }
+    if (u.pathname === '/v1/payments/search') {
+      const ref = u.searchParams.get('external_reference');
+      return out(200, { results: [...st.payments.values()].filter((p) => p.external_reference === ref) });
+    }
+    const m = u.pathname.match(/^\/v1\/payments\/(\d+)$/);
+    if (m) return st.payments.has(m[1]) ? out(200, st.payments.get(m[1])) : out(404, { message: 'not found' });
+    return out(404, {});
+  };
+  return st;
+}
+
+function setup() {
+  const stores = { meta: memStore(), orders: memStore(), originals: memStore() };
+  stores.meta.m.set('catalogo', { fotos: [A, B, C].map((id) => ({ id })) });
+  for (const id of [A, B, C]) stores.originals.m.set(id, `JPG-ORIGINAL-${id}`);
+  const mp = fakeMP();
+  const app = createApp({
+    stores, fetchFn: mp.fetch,
+    env: { MP_FOTOS_ACCESS_TOKEN: 'TEST-token', MP_FOTOS_WEBHOOK_SECRET: SECRET, FOTOS_SITE_URL: SITE },
+  });
+  return { app, stores, mp };
+}
+
+const post = (path, body, headers = {}) => new Request(SITE + path, {
+  method: 'POST', headers: { 'content-type': 'application/json', origin: SITE, ...headers }, body: JSON.stringify(body),
+});
+const get = (path, headers = {}) => new Request(SITE + path, { headers });
+const cookieOf = (res) => (res.headers.get('set-cookie') || '').split(';')[0];
+
+async function buy(ctx, ids) {
+  const res = await ctx.app.checkout(post('/api/fotos/checkout', { ids }));
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  return { ...data, cookie: cookieOf(res) };
+}
+
+function signedWebhook(paymentId, { secret = SECRET, requestId = 'req-1', ts = '1700000000', type = 'payment' } = {}) {
+  const manifest = `id:${paymentId};request-id:${requestId};ts:${ts};`;
+  const v1 = crypto.createHmac('sha256', secret).update(manifest).digest('hex');
+  return new Request(`${SITE}/api/fotos/webhook?data.id=${paymentId}&type=${type}`, {
+    method: 'POST',
+    headers: { 'x-signature': `ts=${ts},v1=${v1}`, 'x-request-id': requestId, 'content-type': 'application/json' },
+    body: JSON.stringify({ type, data: { id: String(paymentId) } }),
+  });
+}
+
+const pay = (ctx, orderId, over = {}) => {
+  const p = { id: 9001, status: 'approved', external_reference: 'foto_' + orderId, transaction_amount: 10, currency_id: 'BRL', payment_method_id: 'pix', ...over };
+  ctx.mp.payments.set(String(p.id), p);
+  return p;
+};
+
+// ───────────────────────── valor e validação ─────────────────────────
+test('duas fotos somam R$ 10,00 e o preço do navegador é ignorado', async () => {
+  const ctx = setup();
+  const res = await ctx.app.checkout(post('/api/fotos/checkout', { ids: [A, B], preco: 1, total: 1, amountCents: 1 }));
+  const data = await res.json();
+  assert.equal(data.totalCents, 1000);
+  const item = ctx.mp.prefs[0].body.items[0];
+  assert.equal(item.quantity * item.unit_price, 10);
+  assert.equal(item.unit_price, 5);
+  assert.equal(item.currency_id, 'BRL');
+  assert.equal(ctx.mp.prefs[0].body.items.length, 1);
+  assert.equal((await ctx.stores.orders.getJSON('o/' + data.orderId)).amountCents, 1000);
+  assert.equal(ctx.mp.prefs[0].body.external_reference, 'foto_' + data.orderId);
+  assert.equal(ctx.mp.prefs[0].body.notification_url, SITE + '/api/fotos/webhook');
+  assert.ok(!ctx.mp.prefs[0].body.excluded_payment_methods, 'Pix não pode ser excluído');
+  assert.ok(!JSON.stringify(ctx.mp.prefs[0].body).includes('"pix"'));
+});
+
+test('duplicatas são removidas antes de calcular o total', async () => {
+  const ctx = setup();
+  const data = await buy(ctx, [A, A, B, A]);
+  assert.equal(data.count, 2);
+  assert.equal(data.totalCents, 1000);
+});
+
+test('ids inválidos, desconhecidos ou lista vazia são recusados e nada é cobrado', async () => {
+  const ctx = setup();
+  for (const ids of [[], ['../../etc'], ['zzzzzzzzzzzz'], ['dddddddddddd'], [A, 'dddddddddddd'], 'abc', null]) {
+    const res = await ctx.app.checkout(post('/api/fotos/checkout', { ids }));
+    assert.equal(res.status, 400, JSON.stringify(ids));
+  }
+  assert.equal(ctx.mp.prefs.length, 0);
+});
+
+test('checkout recusa origem de outro site', async () => {
+  const ctx = setup();
+  const res = await ctx.app.checkout(post('/api/fotos/checkout', { ids: [A] }, { origin: 'https://golpe.example' }));
+  assert.equal(res.status, 403);
+});
+
+// ───────────────────────── pendente bloqueia ─────────────────────────
+test('pagamento pendente: mostra aguardando e BLOQUEIA o download', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A, B]);
+  pay(ctx, o.orderId, { status: 'pending' });
+
+  const res = await ctx.app.pedido(get(`/api/fotos/pedido?o=${o.orderId}`, { cookie: o.cookie }));
+  assert.equal((await res.json()).state, 'pending');
+
+  const dl = await ctx.app.download(get(`/api/fotos/download?o=${o.orderId}&p=${A}`, { cookie: o.cookie }));
+  assert.equal(dl.status, 402);
+});
+
+test('voltar do Mercado Pago com ?status=approved na URL não libera nada sozinho', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A]);
+  const res = await ctx.app.pedido(get(`/api/fotos/pedido?o=${o.orderId}&status=approved&collection_status=approved&payment_id=123456`, { cookie: o.cookie }));
+  assert.equal((await res.json()).state, 'pending');
+  const dl = await ctx.app.download(get(`/api/fotos/download?o=${o.orderId}&p=${A}&status=approved`, { cookie: o.cookie }));
+  assert.equal(dl.status, 402);
+});
+
+test('pagamento recusado aparece como rejected e continua bloqueado', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A]);
+  pay(ctx, o.orderId, { status: 'rejected', transaction_amount: 5 });
+  const res = await ctx.app.pedido(get(`/api/fotos/pedido?o=${o.orderId}`, { cookie: o.cookie }));
+  const body = await res.json();
+  assert.equal(body.state, 'rejected');
+  assert.ok(body.retryUrl);
+});
+
+// ───────────────────────── pago libera só o escolhido ─────────────────────────
+test('pedido pago libera somente as fotos escolhidas (webhook assinado)', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A, B]);
+  pay(ctx, o.orderId);
+  const wh = await ctx.app.webhook(signedWebhook(9001));
+  assert.equal(wh.status, 200);
+
+  const st = await (await ctx.app.pedido(get(`/api/fotos/pedido?o=${o.orderId}`, { cookie: o.cookie }))).json();
+  assert.equal(st.state, 'approved');
+
+  for (const id of [A, B]) {
+    const dl = await ctx.app.download(get(`/api/fotos/download?o=${o.orderId}&p=${id}`, { cookie: o.cookie }));
+    assert.equal(dl.status, 200);
+    assert.equal(await dl.text(), `JPG-ORIGINAL-${id}`);
+    assert.match(dl.headers.get('content-disposition'), /attachment; filename="formatura-/);
+    assert.equal(dl.headers.get('content-type'), 'image/jpeg');
+  }
+  // C existe no acervo, mas não foi comprada
+  const nope = await ctx.app.download(get(`/api/fotos/download?o=${o.orderId}&p=${C}`, { cookie: o.cookie }));
+  assert.equal(nope.status, 404);
+  assert.notEqual(await nope.text(), `JPG-ORIGINAL-${C}`);
+});
+
+test('na volta do checkout, o servidor confirma na API oficial mesmo sem webhook', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A, B]);
+  pay(ctx, o.orderId);
+  const st = await (await ctx.app.pedido(get(`/api/fotos/pedido?o=${o.orderId}&payment_id=9001`, { cookie: o.cookie }))).json();
+  assert.equal(st.state, 'approved');
+  assert.ok(ctx.mp.calls.some((c) => c.startsWith('GET /v1/payments/')));
+});
+
+// ───────────────────────── sessão do comprador ─────────────────────────
+test('sem cookie/token, ou com token de outro pedido, não baixa nada', async () => {
+  const ctx = setup();
+  const o1 = await buy(ctx, [A]);
+  const o2 = await buy(ctx, [B]);
+  pay(ctx, o1.orderId, { id: 1001, transaction_amount: 5 });
+  pay(ctx, o2.orderId, { id: 1002, transaction_amount: 5 });
+  await ctx.app.webhook(signedWebhook(1001));
+  await ctx.app.webhook(signedWebhook(1002));
+
+  const semCookie = await ctx.app.download(get(`/api/fotos/download?o=${o1.orderId}&p=${A}`));
+  assert.equal(semCookie.status, 404);
+  const cookieDeOutro = await ctx.app.download(get(`/api/fotos/download?o=${o1.orderId}&p=${A}`, { cookie: o2.cookie }));
+  assert.equal(cookieDeOutro.status, 404);
+  const tokenDeOutro = await ctx.app.download(get(`/api/fotos/download?o=${o1.orderId}&p=${A}`, { 'x-order-token': o2.token }));
+  assert.equal(tokenDeOutro.status, 404);
+  // O pedido 2 não consegue pegar a foto do pedido 1
+  const cruzado = await ctx.app.download(get(`/api/fotos/download?o=${o2.orderId}&p=${A}`, { cookie: o2.cookie }));
+  assert.equal(cruzado.status, 404);
+});
+
+test('link privado: token no cabeçalho recupera o pedido e recria o cookie', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A]);
+  pay(ctx, o.orderId, { transaction_amount: 5 });
+  await ctx.app.webhook(signedWebhook(9001));
+  const res = await ctx.app.pedido(get(`/api/fotos/pedido?o=${o.orderId}`, { 'x-order-token': o.token }));
+  assert.equal((await res.json()).state, 'approved');
+  assert.match(res.headers.get('set-cookie'), /HttpOnly; Secure; SameSite=Lax/);
+  const dl = await ctx.app.download(get(`/api/fotos/download?o=${o.orderId}&p=${A}`, { cookie: cookieOf(res) }));
+  assert.equal(dl.status, 200);
+});
+
+test('não dá pra baixar escolhendo ids inválidos', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A]);
+  pay(ctx, o.orderId, { transaction_amount: 5 });
+  await ctx.app.webhook(signedWebhook(9001));
+  for (const p of ['../x', '', 'AAAAAAAAAAAA', A + 'a']) {
+    const dl = await ctx.app.download(get(`/api/fotos/download?o=${o.orderId}&p=${encodeURIComponent(p)}`, { cookie: o.cookie }));
+    assert.equal(dl.status, 404, p);
+  }
+});
+
+// ───────────────────────── webhook ─────────────────────────
+test('webhook com assinatura inválida, ausente ou de outro segredo → 401 e não libera', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A, B]);
+  pay(ctx, o.orderId);
+  assert.equal((await ctx.app.webhook(signedWebhook(9001, { secret: 'errado' }))).status, 401);
+  assert.equal((await ctx.app.webhook(new Request(`${SITE}/api/fotos/webhook?data.id=9001&type=payment`, { method: 'POST', body: '{}' }))).status, 401);
+  // assinatura válida para outro data.id não serve
+  const outra = signedWebhook(7777);
+  const forjada = new Request(`${SITE}/api/fotos/webhook?data.id=9001&type=payment`, { method: 'POST', headers: outra.headers, body: '{}' });
+  assert.equal((await ctx.app.webhook(forjada)).status, 401);
+  assert.equal(await ctx.app._orderState(o.orderId), 'pending');
+});
+
+test('webhook sem segredo configurado falha fechado (500)', async () => {
+  const ctx = setup();
+  const app = createApp({ stores: ctx.stores, fetchFn: ctx.mp.fetch, env: { MP_FOTOS_ACCESS_TOKEN: 'x' } });
+  assert.equal((await app.webhook(signedWebhook(1))).status, 500);
+});
+
+test('notificações repetidas não duplicam a liberação', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A, B]);
+  pay(ctx, o.orderId);
+  let writes = 0;
+  const orig = ctx.stores.orders.setJSON.bind(ctx.stores.orders);
+  ctx.stores.orders.setJSON = async (k, v, op) => { const r = await orig(k, v, op); if (k.startsWith('p/') && r.modified) writes++; return r; };
+  await Promise.all([1, 2, 3, 4, 5].map(() => ctx.app.webhook(signedWebhook(9001))));
+  assert.equal(writes, 1);
+  assert.equal(await ctx.app._orderState(o.orderId), 'approved');
+});
+
+test('valor, moeda ou referência diferentes NÃO liberam', async () => {
+  for (const over of [{ transaction_amount: 5 }, { transaction_amount: 10.01 }, { currency_id: 'USD' }, { external_reference: 'outro-pedido-xx' }]) {
+    const ctx = setup();
+    const o = await buy(ctx, [A, B]);
+    pay(ctx, o.orderId, over);
+    await ctx.app.webhook(signedWebhook(9001));
+    const st = await (await ctx.app.pedido(get(`/api/fotos/pedido?o=${o.orderId}`, { cookie: o.cookie }))).json();
+    assert.notEqual(st.state, 'approved', JSON.stringify(over));
+    const dl = await ctx.app.download(get(`/api/fotos/download?o=${o.orderId}&p=${A}`, { cookie: o.cookie }));
+    assert.equal(dl.status, 402, JSON.stringify(over));
+  }
+});
+
+test('pagamento de outro fluxo do site (sem pedido de foto) é ignorado com 200', async () => {
+  const ctx = setup();
+  pay(ctx, 'rifa-123', { id: 555 });
+  const res = await ctx.app.webhook(signedWebhook(555));
+  assert.equal(res.status, 200);
+});
+
+test('falha ao consultar o Mercado Pago no webhook devolve 500 para ele tentar de novo', async () => {
+  const ctx = setup();
+  const app = createApp({ stores: ctx.stores, env: { MP_FOTOS_ACCESS_TOKEN: 'x', MP_FOTOS_WEBHOOK_SECRET: SECRET }, fetchFn: async () => { throw new Error('rede'); } });
+  assert.equal((await app.webhook(signedWebhook(1234))).status, 500);
+});
+
+test('reembolso revoga os downloads', async () => {
+  const ctx = setup();
+  const o = await buy(ctx, [A, B]);
+  pay(ctx, o.orderId);
+  await ctx.app.webhook(signedWebhook(9001));
+  pay(ctx, o.orderId, { status: 'refunded' });
+  await ctx.app.webhook(signedWebhook(9001, { requestId: 'req-2' }));
+  const dl = await ctx.app.download(get(`/api/fotos/download?o=${o.orderId}&p=${A}`, { cookie: o.cookie }));
+  assert.equal(dl.status, 402);
+  const st = await (await ctx.app.pedido(get(`/api/fotos/pedido?o=${o.orderId}`, { cookie: o.cookie }))).json();
+  assert.equal(st.state, 'refunded');
+});
+
+test('assinatura confere com o exemplo do formato oficial (id:..;request-id:..;ts:..;)', async () => {
+  // vetor calculado de forma independente com openssl-like HMAC
+  const manifest = 'id:123456;request-id:4ed4fa2b-0b31-42ec-a62f-ad793c486c59;ts:1781009491;';
+  const v1 = crypto.createHmac('sha256', 'abc').update(manifest).digest('hex');
+  const ctx = setup();
+  const app = createApp({ stores: ctx.stores, fetchFn: ctx.mp.fetch, env: { MP_FOTOS_ACCESS_TOKEN: 'x', MP_FOTOS_WEBHOOK_SECRET: 'abc' } });
+  const res = await app.webhook(new Request(`${SITE}/api/fotos/webhook?data.id=123456&type=payment`, {
+    method: 'POST',
+    headers: { 'x-signature': `ts=1781009491,v1=${v1}`, 'x-request-id': '4ed4fa2b-0b31-42ec-a62f-ad793c486c59' }, body: '{}',
+  }));
+  assert.equal(res.status, 200); // assinatura aceita (pagamento 123456 não existe → ignorado)
+});

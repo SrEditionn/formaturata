@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Fotos da Formatura</title>
+<meta name="description" content="Escolha suas fotos da formatura. R$ 5,00 cada, pagamento por Pix e download em alta qualidade.">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="theme-color" content="#111116">
+<meta property="og:title" content="Fotos da Formatura">
+<meta property="og:description" content="Escolha suas fotos. R$ 5,00 cada, pague por Pix e baixe em alta qualidade.">
+<meta property="og:type" content="website">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap">
+<link rel="preload" href="/fotos/catalogo.json" as="fetch" crossorigin="anonymous">
+<link rel="stylesheet" href="/fotos/app.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Fotos da Formatura</h1>
+      <p>R$ 5,00 por foto · Pix · download em alta qualidade</p>
+    </div>
+    <button class="pill" id="share" type="button" aria-label="Compartilhar este link">↗ Compartilhar</button>
+  </header>
+
+  <div class="banner" id="pedidoBanner" hidden>
+    <span>Você já tem um pedido neste aparelho.</span>
+    <a id="pedidoLink" href="/fotos/pedido">Ver pedido</a>
+  </div>
+
+  <details class="info">
+    <summary><b>Como funciona</b> · toque nas fotos para selecionar</summary>
+    <ul>
+      <li>Selecione quantas quiser, confira o total e toque em <b>Finalizar pagamento</b>.</li>
+      <li>Quando o pagamento for confirmado, os JPGs originais, sem marca d’água, ficam liberados para baixar.</li>
+      <li>Foto em dupla aparece uma vez só e custa R$ 5,00. Para dividir, uma pessoa compra e compartilha o JPG com a outra.</li>
+    </ul>
+  </details>
+
+  <main id="grid" class="grid" aria-label="Galeria de fotos"></main>
+  <div id="sentinel" class="sentinel"></div>
+  <div id="msg" class="msg" role="status">Carregando fotos…</div>
+  <noscript><p class="msg">Ative o JavaScript para ver e escolher as fotos.</p></noscript>
+</div>
+
+<div class="bar" id="bar">
+  <div class="in">
+    <div class="sum" id="sum">Toque nas fotos para selecionar</div>
+    <div style="display:flex;align-items:center;gap:6px">
+      <button class="clear" id="clear" type="button" hidden>Limpar</button>
+      <button class="btn" id="pay" type="button" disabled>Finalizar pagamento</button>
+    </div>
+  </div>
+</div>
+
+<div class="lb" id="lb" hidden role="dialog" aria-modal="true" aria-label="Foto ampliada">
+  <button class="close" id="lbClose" type="button" aria-label="Fechar">✕</button>
+  <div class="stage"><img id="lbImg" alt="Prévia da foto"></div>
+  <div class="ctl">
+    <button class="nav" id="lbPrev" type="button" aria-label="Foto anterior">‹</button>
+    <button class="btn" id="lbSel" type="button">Selecionar</button>
+    <button class="nav" id="lbNext" type="button" aria-label="Próxima foto">›</button>
+  </div>
+</div>
+<div class="toast" id="toast" hidden role="status"></div>
+<script src="/fotos/galeria.js" defer></script>
+</body>
+</html>

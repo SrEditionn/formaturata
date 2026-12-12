@@ -48,6 +48,9 @@ exports.handler = async function(event) {
       };
     }
 
+    // Pagamentos da página /fotos não entram no financeiro
+    data.results = data.results.filter((p) => !String(p.external_reference || '').startsWith('foto_'));
+
     // 2. Para cada pagamento sem nome, tenta buscar pelo payer.id
     const enriched = await Promise.all(data.results.map(async (p) => {
       // Tenta extrair nome do que já temos
