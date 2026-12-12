@@ -81,7 +81,7 @@ function signedWebhook(paymentId, { secret = SECRET, requestId = 'req-1', ts = '
 }
 
 const pay = (ctx, orderId, over = {}) => {
-  const p = { id: 9001, status: 'approved', external_reference: orderId, transaction_amount: 10, currency_id: 'BRL', payment_method_id: 'pix', ...over };
+  const p = { id: 9001, status: 'approved', external_reference: 'foto_' + orderId, transaction_amount: 10, currency_id: 'BRL', payment_method_id: 'pix', ...over };
   ctx.mp.payments.set(String(p.id), p);
   return p;
 };
@@ -98,7 +98,7 @@ test('duas fotos somam R$ 10,00 e o preço do navegador é ignorado', async () =
   assert.equal(item.currency_id, 'BRL');
   assert.equal(ctx.mp.prefs[0].body.items.length, 1);
   assert.equal((await ctx.stores.orders.getJSON('o/' + data.orderId)).amountCents, 1000);
-  assert.equal(ctx.mp.prefs[0].body.external_reference, data.orderId);
+  assert.equal(ctx.mp.prefs[0].body.external_reference, 'foto_' + data.orderId);
   assert.equal(ctx.mp.prefs[0].body.notification_url, SITE + '/api/fotos/webhook');
   assert.ok(!ctx.mp.prefs[0].body.excluded_payment_methods, 'Pix não pode ser excluído');
   assert.ok(!JSON.stringify(ctx.mp.prefs[0].body).includes('"pix"'));

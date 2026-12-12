@@ -9,6 +9,7 @@ export const MAX_PHOTOS = 150;
 
 const PHOTO_ID_RE = /^[0-9a-f]{12}$/;
 const ORDER_ID_RE = /^[A-Za-z0-9_-]{16}$/;
+const REF_PREFIX = 'foto_'; // marca os pagamentos das fotos (o financeiro ignora esse prefixo)
 const PAYMENT_ID_RE = /^\d{3,20}$/;
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 30;
 
@@ -93,7 +94,7 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
 
   // Regra única de liberação. Só aprova se pedido, valor e moeda baterem com o que o servidor registrou.
   async function reconcile(order, payment) {
-    if (!payment || String(payment.external_reference || '') !== order.id) return { applied: false, reason: 'referencia' };
+    if (!payment || String(payment.external_reference || '') !== REF_PREFIX + order.id) return { applied: false, reason: 'referencia' };
     const cents = Math.round(Number(payment.transaction_amount) * 100);
     if (payment.currency_id !== 'BRL' || cents !== order.amountCents) {
       console.warn('[fotos] pagamento não confere com o pedido', order.id, payment.id, cents, payment.currency_id);
@@ -160,7 +161,7 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
             unit_price: PRICE_CENTS / 100,
             currency_id: 'BRL',
           }],
-          external_reference: orderId,
+          external_reference: REF_PREFIX + orderId,
           back_urls: { success: back, pending: back, failure: back },
           auto_return: 'approved',
           notification_url: `${site}/api/fotos/webhook`,
@@ -208,7 +209,7 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
         const hint = url.searchParams.get('payment_id') || url.searchParams.get('collection_id');
         const list = [];
         if (hint && PAYMENT_ID_RE.test(hint)) list.push(await getPayment(hint));
-        const found = await searchPayments(order.id);
+        const found = await searchPayments(REF_PREFIX + order.id);
         list.push(...(found?.results || []));
         for (const p of list) await reconcile(order, p);
         state = await orderState(order.id);
@@ -301,7 +302,8 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
       console.error('[fotos] webhook: erro consultando pagamento', e.message);
       return json(500, { error: 'tente_de_novo' }); // o Mercado Pago repete a notificação
     }
-    const order = await getOrder(String(payment?.external_reference || ''));
+    const ref = String(payment?.external_reference || '');
+    const order = ref.startsWith(REF_PREFIX) ? await getOrder(ref.slice(REF_PREFIX.length)) : null;
     if (!order) return json(200, { ok: true, ignored: true }); // pagamento de outro fluxo do site (financeiro etc.)
 
     try {
