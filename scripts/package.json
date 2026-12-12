@@ -1,0 +1,12 @@
+{
+  "name": "formaturata-scripts",
+  "private": true,
+  "type": "module",
+  "description": "Ferramentas para preparar as fotos. Rodam no SEU computador, nunca no Netlify.",
+  "dependencies": {
+    "@fontsource/plus-jakarta-sans": "^5.2.5",
+    "@netlify/blobs": "^10.7.13",
+    "opentype.js": "^2.0.2",
+    "sharp": "^0.35.6"
+  }
+}

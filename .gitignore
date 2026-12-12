@@ -1,0 +1,8 @@
+node_modules/
+.env
+.env.*
+# Originais das fotos NUNCA devem entrar no repositório
+originais/
+minhas-fotos/
+fotos-originais/
+fotos/originais/
