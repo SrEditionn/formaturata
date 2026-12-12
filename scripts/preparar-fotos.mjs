@@ -3,7 +3,7 @@
 //   1) gera as prévias (≈500 px, marca d'água diagonal repetida) em fotos/previas/ e o fotos/catalogo.json
 //   2) envia os ORIGINAIS para o armazenamento privado do Netlify (Netlify Blobs) — nunca para o GitHub
 //
-// Uso:  node preparar-fotos.mjs "C:\caminho\da\pasta-com-as-fotos" [--so-previas] [--marca "TEXTO"]
+// Uso:  node preparar-fotos.mjs "C:\caminho\da\pasta-com-as-fotos" [--so-previas] [--otimizar] [--marca "TEXTO"]
 // Envio: precisa de NETLIFY_SITE_ID e NETLIFY_AUTH_TOKEN (veja docs/FOTOS.md).
 
 import fs from 'node:fs/promises';
@@ -24,10 +24,11 @@ const opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] :
 const srcDir = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--marca');
 const MARCA = (opt('--marca', 'FORMATURA 2026') || '').toUpperCase();
 const SO_PREVIAS = flag('--so-previas');
+const OTIMIZAR = flag('--otimizar'); // reduz o ORIGINAL enviado: lado maior 3600 px, qualidade 92 (arquivo bem menor)
 const PREVIEW_SIDE = 500;
 
 if (!srcDir) {
-  console.error('Uso: node preparar-fotos.mjs <pasta-com-as-fotos> [--so-previas] [--marca "TEXTO"]');
+  console.error('Uso: node preparar-fotos.mjs <pasta-com-as-fotos> [--so-previas] [--otimizar] [--marca "TEXTO"]');
   process.exit(1);
 }
 
@@ -99,8 +100,11 @@ for (const name of jpgs) {
   const { data: resized, info } = await base.toBuffer({ resolveWithObject: true });
   const wm = await watermarkSvg(info.width, info.height);
   await sharp(resized).composite([{ input: wm }]).jpeg({ quality: 74, mozjpeg: true }).toFile(path.join(outDir, id + '.jpg')); // sem EXIF/GPS
-  catalogo.push({ id, w: info.width, h: info.height, bytes: buf.length });
-  originais.push({ id, file: path.join(src, name), bytes: buf.length });
+  
+  let enviar = buf;
+  if (OTIMIZAR) enviar = await sharp(buf).rotate().resize({ width: 3600, height: 3600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 92, mozjpeg: true }).toBuffer();
+  catalogo.push({ id, w: info.width, h: info.height, bytes: 0 });
+  originais.push({ id, file: path.join(src, name), bytes: enviar.length, data: OTIMIZAR ? enviar : null });
   if (buf.length > 18 * 1024 * 1024) console.warn(`⚠ ${name} tem ${(buf.length / 1048576).toFixed(1)} MB — acima de ~18 MB o download pode falhar. Reduza essa foto.`);
   process.stdout.write(`\r  prévias: ${i}/${jpgs.length}`);
 }
@@ -110,6 +114,7 @@ process.stdout.write('\n');
 const keep = new Set(catalogo.map((c) => c.id + '.jpg'));
 for (const f of await fs.readdir(outDir)) if (f.endsWith('.jpg') && !keep.has(f)) await fs.unlink(path.join(outDir, f));
 
+for (const c of catalogo) c.bytes = originais.find((o) => o.id === c.id).bytes;
 const catalogoJson = { versao: 1, precoCentavos: 500, fotos: catalogo };
 await fs.writeFile(path.join(repoRoot, 'fotos', 'catalogo.json'), JSON.stringify(catalogoJson));
 const previasBytes = (await Promise.all(catalogo.map((c) => fs.stat(path.join(outDir, c.id + '.jpg'))))).reduce((s, x) => s + x.size, 0);
@@ -132,7 +137,7 @@ let enviados = 0, jaExistiam = 0;
 for (const o of originais) {
   const existente = await store.getMetadata(o.id);
   if (existente && Number(existente.metadata?.bytes) === o.bytes) { jaExistiam++; continue; }
-  await store.set(o.id, await fs.readFile(o.file), { metadata: { bytes: o.bytes } });
+  await store.set(o.id, o.data || (await fs.readFile(o.file)), { metadata: { bytes: o.bytes } });
   enviados++;
   process.stdout.write(`\r  originais: ${enviados + jaExistiam}/${originais.length}`);
 }

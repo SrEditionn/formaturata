@@ -31,7 +31,7 @@ node preparar-fotos.mjs "C:\Users\voce\Documents\FotosFormatura"
 # Mac/Linux: NETLIFY_SITE_ID=... NETLIFY_AUTH_TOKEN=... node preparar-fotos.mjs ~/FotosFormatura
 ```
 O script gera `fotos/previas/*.jpg` + `fotos/catalogo.json` e envia os originais ao armazenamento privado.
-`--marca "TEXTO"` muda o texto da marca d'água; `--so-previas` não envia originais.
+`--otimizar` reduz o original enviado (lado maior 3600 px, qualidade 92) e diminui bastante o espaço usado; `--marca "TEXTO"` muda o texto da marca d'água; `--so-previas` não envia originais.
 4. Faça commit e push de `fotos/` (só prévias, ~50 KB cada). Rodar de novo é seguro: fotos iguais não são reenviadas.
 
 ## 4. Teste no ambiente de teste do Mercado Pago (antes de abrir para a turma)
