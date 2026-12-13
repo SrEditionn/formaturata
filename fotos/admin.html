@@ -36,6 +36,24 @@
       </form>
     </section>
     <section class="admin-panel">
+      <h2>Dar fotos de presente</h2>
+      <p>Escolha as fotos para gerar um cupom de 100% e um link de uso único.</p>
+      <form id="formPresente">
+        <details id="escolherPresente">
+          <summary>Selecionar fotos do presente</summary>
+          <div id="listaPresente" class="gift-grid" aria-label="Fotos disponíveis"></div>
+        </details>
+        <p id="totalPresente" role="status">Nenhuma foto selecionada</p>
+        <button class="btn" id="criarPresente" type="submit" disabled>Gerar link de presente</button>
+      </form>
+      <div id="resultadoPresente" hidden>
+        <label for="linkPresente">Link de resgate</label>
+        <input id="linkPresente" readonly>
+        <button class="pill" id="copiarPresente" type="button">Copiar link</button>
+        <p id="codigoPresente"></p>
+      </div>
+    </section>
+    <section class="admin-panel">
       <h2>Adicionar fotos</h2>
       <p id="totalFotos"></p>
       <form id="upload">

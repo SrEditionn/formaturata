@@ -21,7 +21,7 @@ export async function readCatalog(meta) {
   return { versao: 1, precoCentavos: PRICE_CENTS, fotos: [...fotos.values()] };
 }
 
-export async function quoteOrder({ meta, orders }, ids, rawCode) {
+export async function quoteOrder({ meta, orders }, ids, rawCode, { autoGift = false, redeemHash } = {}) {
   const catalog = await readCatalog(meta);
   const known = new Set(catalog.fotos.map(photo => photo.id));
   if (!ids.every(id => known.has(id))) return { error: 'foto_invalida' };
@@ -30,8 +30,18 @@ export async function quoteOrder({ meta, orders }, ids, rawCode) {
   if (!rawCode) return { subtotalCents, amountCents: subtotalCents, discountCents: 0 };
   const code = normalizeCode(rawCode);
   const coupon = COUPON_RE.test(code) && (await getCoupons(meta)).find(item => item.code === code && item.active);
-  if (!coupon || (coupon.single && await orders.getJSON('cupom/' + code))) {
+  const claim = coupon?.single ? await orders.getJSON('cupom/' + code) : null;
+  if (!coupon || (claim && (coupon.kind !== 'gift' || !redeemHash || claim.redeemHash !== redeemHash))) {
     return { error: 'cupom_invalido' };
+  }
+
+  if (coupon.kind === 'gift') {
+    const giftIds = coupon.ids;
+    if (!giftIds.every(id => known.has(id))) return { error: 'foto_invalida' };
+    if (!autoGift && (ids.length !== giftIds.length || !giftIds.every(id => ids.includes(id)))) {
+      return { error: 'presente_fotos' };
+    }
+    return { ids: giftIds, amountCents: 0, discountCents: giftIds.length * PRICE_CENTS, coupon, claim };
   }
 
   const discountCents = coupon.kind === 'percent'

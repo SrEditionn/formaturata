@@ -53,9 +53,10 @@ Depois troque as variáveis pelas de **produção** e refaça 1 compra real de R
 ## Painel de fotos e cupons
 
 No Netlify, crie a variável **FOTOS_ADMIN_TOKEN** no ambiente de produção, disponível para Functions.
-Use uma senha aleatória forte, com 24 a 256 caracteres, gerada no seu gerenciador de senhas. Faça um deploy para disponibilizar a variável.
+Use uma senha aleatória de 6 a 256 caracteres. Evite sequências e senhas que você já usa. O painel limita o total de tentativas de login. Faça um deploy para disponibilizar a variável.
 Abra **/fotos/admin** e use essa senha para entrar.
 
 - **Cupons**: clique em um código para editá-lo ou em **Novo cupom**. Escolha percentual ou valor fixo e deixe **Cupom ativo** marcado para que o comprador possa usar. O exemplo **TURMA20** começa inativo. O desconto não pode zerar o valor do pedido.
 - **Um checkout**: o código individual é reservado quando o link de pagamento é gerado. Em caso de abandono, o comprador pode retomar pelo próprio pedido ou você pode criar outro código. Cupons normais continuam reutilizáveis enquanto ativos.
+- **Dar fotos de presente**: escolha as fotos e clique em **Gerar link de presente**. Envie o link (ou o código de 100%) no privado. Ele libera apenas essas fotos, uma vez e sem passar pelo Mercado Pago. O mesmo navegador pode retomar o resgate ou compartilhar seu link privado do pedido.
 - **Adicionar fotos**: selecione os JPGs originais. O painel aceita até 18 MB por arquivo e publica cada foto assim que tanto a prévia com marca d'água quanto o original privado estiverem gravados. O painel detecta arquivos idênticos e acrescenta as fotos às existentes. Não precisa de commit ou deploy para cada envio.

@@ -9,7 +9,11 @@
   var coupon = null, quoteVersion = 0;
   var couponInput = $('couponCode'), couponStatus = $('couponStatus'), couponApply = $('couponApply');
   var previewUrl = function (f) { return (f.painel ? '/api/fotos/previa?p=' : '/fotos/previas/') + f.id + (f.painel ? '' : '.jpg'); };
+  var gifts = load('fotos:resgates') || {};
   var couponErrors = {
+    presente_fotos: 'Aplique de novo o cupom para selecionar as fotos do presente.',
+    presente_sessao: 'Não foi possível abrir o resgate. Reabra o link.',
+    sem_fotos: 'Selecione pelo menos uma foto.',
     cupom_invalido: 'Este cupom está indisponível ou já foi usado.',
     cupom_valor_alterado: 'O desconto mudou. Aplique o cupom novamente.',
     cupom_total_minimo: 'O desconto precisa deixar um valor a pagar. Selecione mais fotos.',
@@ -18,6 +22,16 @@
 
   function load(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } }
   function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* modo privado */ } }
+
+  function redeemKey(code) {
+    if (!/^P-[0-9A-F]{20}$/.test(code)) return undefined;
+    if (!/^[0-9a-f]{64}$/.test(gifts[code] || '')) {
+      gifts[code] = Array.from(crypto.getRandomValues(new Uint8Array(32)),
+        function (byte) { return byte.toString(16).padStart(2, '0'); }).join('');
+      save('fotos:resgates', gifts);
+    }
+    return gifts[code];
+  }
 
   function toast(t) {
     var el = $('toast'); el.textContent = t; el.hidden = false;
@@ -29,6 +43,7 @@
     if (!n) { sum.textContent = 'Toque nas fotos para selecionar'; }
     else { sum.innerHTML = ''; var b = document.createElement('b'); b.textContent = money(coupon ? coupon.totalCents : n * PRICE);
       sum.appendChild(b); sum.appendChild(document.createTextNode(n + (n === 1 ? ' foto selecionada' : ' fotos selecionadas'))); }
+    if (!busy) pay.textContent = coupon?.giftPhotos ? 'Resgatar fotos grátis' : 'Finalizar pagamento';
     pay.disabled = busy || !n; clearBtn.hidden = !n;
     save('fotos:sel', Array.from(sel));
   }
@@ -53,7 +68,11 @@
 
   $('couponForm').onsubmit = async function (e) {
     e.preventDefault();
-    if (!sel.size) { couponStatus.textContent = 'Selecione pelo menos uma foto.'; return; }
+    var code = couponInput.value.trim().toUpperCase();
+    if (!sel.size && !/^P-[0-9A-F]{20}$/.test(code)) {
+      couponStatus.textContent = 'Selecione pelo menos uma foto.';
+      return;
+    }
     coupon = null;
     updateBar();
     var version = ++quoteVersion;
@@ -62,14 +81,21 @@
     try {
       var res = await fetch('/api/fotos/cupom', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ ids: Array.from(sel), cupom: couponInput.value.trim() })
+        body: JSON.stringify({ ids: Array.from(sel), cupom: code, resgate: redeemKey(code) })
       });
       var data = await res.json();
       if (version !== quoteVersion) return;
       if (!res.ok || !data.code) throw new Error(data.error || 'cupom_invalido');
       coupon = data;
       couponInput.value = coupon.code;
-      couponStatus.textContent = 'Desconto de ' + money(coupon.discountCents) + ' aplicado.';
+      if (coupon.giftPhotos) {
+        var previous = Array.from(sel);
+        sel = new Set(coupon.giftPhotos);
+        previous.concat(coupon.giftPhotos).forEach(paint);
+        couponStatus.textContent = 'As fotos do presente foram selecionadas. Toque em Resgatar fotos grátis.';
+      } else {
+        couponStatus.textContent = 'Desconto de ' + money(coupon.discountCents) + ' aplicado.';
+      }
     } catch (error) {
       if (version === quoteVersion) couponStatus.textContent = couponErrors[error.message] || 'Não foi possível conferir o cupom.';
     } finally { couponApply.disabled = false; updateBar(); }
@@ -155,16 +181,20 @@
     busy = true; pay.disabled = true; pay.textContent = 'Abrindo pagamento…';
     try {
       var res = await fetch('/api/fotos/checkout', {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: Array.from(sel), cupom: coupon?.code, totalComCupom: coupon?.totalCents })
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: Array.from(sel), cupom: coupon?.code, totalComCupom: coupon?.totalCents, resgate: coupon ? redeemKey(coupon.code) : undefined })
       });
       var d = await res.json().catch(function () { return {}; });
-      if (!res.ok || !d.url) throw new Error(d.error || 'erro');
-      var host = new URL(d.url).hostname;
-      if (!/(^|\.)mercadopago\.com(\.br)?$/.test(host)) throw new Error('destino');
+      if (!res.ok || (!d.url && !d.free)) throw new Error(d.error || 'erro');
+      if (!d.free) {
+        var host = new URL(d.url).hostname;
+        if (!/(^|\.)mercadopago\.com(\.br)?$/.test(host)) throw new Error('destino');
+      }
       var orders = load('fotos:orders') || [];
       orders.unshift({ id: d.orderId, token: d.token, at: Date.now() });
       save('fotos:orders', orders.slice(0, 10));
-      location.href = d.url;
+      location.href = d.free
+        ? '/fotos/pedido?o=' + encodeURIComponent(d.orderId) + '#t=' + encodeURIComponent(d.token)
+        : d.url;
     } catch (e) {
       if (e.message.startsWith('cupom_')) {
         clearQuote();
@@ -206,6 +236,12 @@
     var known = new Set(fotos.map(function (f) { return f.id; }));
     (load('fotos:sel') || []).forEach(function (id) { if (known.has(id)) sel.add(id); });
     msg.hidden = true; more(); watch(); updateBar();
+    var gift = new URLSearchParams(location.hash.slice(1)).get('presente');
+    if (/^P-[0-9A-F]{20}$/.test(gift || '')) {
+      $('couponBox').open = true;
+      couponInput.value = gift;
+      $('couponForm').requestSubmit();
+    }
   }).catch(function () {
     msg.innerHTML = 'Não foi possível carregar as fotos.<br>';
     var b = document.createElement('button'); b.className = 'btn small'; b.textContent = 'Tentar de novo'; b.onclick = function () { location.reload(); };

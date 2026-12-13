@@ -395,3 +395,57 @@ test('painel protege os cupons e publica somente a prévia marcada sem alterar o
   assert.ok(data.some(value => value < 200) && data.some(value => value > 230));
   assert.equal(ctx.stores.staging.m.size, 0);
 });
+
+test('presente de 100% libera apenas as fotos escolhidas e pode ser resgatado uma vez', async () => {
+  const ctx = setup();
+  const admin = createAdmin({ stores: ctx.stores, secret: 'S9q4Hx', buildPreview });
+  const login = await admin(post('/api/fotos/admin?acao=entrar', { token: 'S9q4Hx' }));
+  assert.equal(login.status, 200);
+  const grant = await admin(post('/api/fotos/admin?acao=presente', { ids: [A, B] }, { cookie: cookieOf(login) }));
+  assert.equal(grant.status, 200);
+  const { code } = await grant.json();
+  assert.match(code, /^P-[A-F0-9]{20}$/);
+  const key = '1'.repeat(64);
+  const other = '2'.repeat(64);
+  const quote = await ctx.app.cupom(post('/api/fotos/cupom', { ids: [], cupom: code, resgate: key }));
+  assert.deepEqual((await quote.json()).giftPhotos, [A, B]);
+  const checkout = (ids, resgate) => ctx.app.checkout(post('/api/fotos/checkout', { ids, cupom: code, resgate, totalComCupom: 0 }));
+  assert.equal((await checkout([A, C], key)).status, 400);
+  assert.equal((await checkout([A, B])).status, 400);
+  const responses = await Promise.all([checkout([A, B], key), checkout([A, B], other)]);
+  assert.equal(responses.filter(res => res.ok).length, 1);
+  const i = responses.findIndex(res => res.ok);
+  const winner = responses[i];
+  const activeKey = i === 0 ? key : other;
+  const lostKey = i === 0 ? other : key;
+  const gift = await winner.json();
+  assert.equal(gift.free, true);
+  assert.equal(ctx.mp.prefs.length, 0);
+  assert.equal(ctx.mp.calls.length, 0);
+  assert.equal((await checkout([A, B], lostKey)).status, 400);
+  assert.equal((await (await checkout([A, B], activeKey)).json()).orderId, gift.orderId);
+  const options = { cookie: cookieOf(winner) };
+  const receipt = await ctx.app.pedido(get('/api/fotos/pedido?o=' + gift.orderId, options));
+  const data = await receipt.json();
+  assert.deepEqual([data.state, data.totalCents, data.gift], ['approved', 0, true]);
+  assert.equal((await ctx.app.download(get('/api/fotos/download?o=' + gift.orderId + '&p=' + B, options))).status, 200);
+  assert.equal((await ctx.app.download(get('/api/fotos/download?o=' + gift.orderId + '&p=' + C, options))).status, 404);
+});
+
+test('senha curta tem limite de tentativas e sair invalida a sessão no servidor', async () => {
+  const ctx = setup();
+  let now = Date.now();
+  const admin = createAdmin({ stores: ctx.stores, secret: 'Q2ht7Y', now: () => now });
+  const api = '/api/fotos/admin?acao=';
+  for (let i = 0; i < 12; i++) {
+    assert.equal((await admin(post(api + 'entrar', { token: 'senha-errada' }))).status, 401);
+  }
+  assert.equal((await admin(post(api + 'entrar', { token: 'Q2ht7Y' }))).status, 429);
+  now += 10 * 60 * 1000;
+  const login = await admin(post(api + 'entrar', { token: 'Q2ht7Y' }));
+  assert.equal(login.status, 200);
+  const headers = { cookie: cookieOf(login) };
+  assert.equal((await admin(get(api + 'dados', headers))).status, 200);
+  assert.equal((await admin(post(api + 'sair', {}, headers))).status, 200);
+  assert.equal((await admin(get(api + 'dados', headers))).status, 401);
+});

@@ -1,10 +1,12 @@
 import crypto from 'node:crypto';
-import { COUPON_RE, getCoupons, normalizeCode, readCatalog } from './ofertas.mjs';
+import { COUPON_RE, PHOTO_ID_RE, getCoupons, normalizeCode, readCatalog } from './ofertas.mjs';
 
 export const CHUNK_BYTES = 3 * 1024 * 1024;
 export const MAX_UPLOAD_BYTES = 18 * 1024 * 1024;
 const MAX_PARTS = MAX_UPLOAD_BYTES / CHUNK_BYTES;
 const SESSION_SECONDS = 8 * 60 * 60;
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_LIMIT = 12;
 const COOKIE = '__Secure-fotos-admin';
 const UPLOAD_RE = /^[a-f0-9]{32}$/;
 
@@ -42,11 +44,34 @@ async function updateList(store, key, initial, change) {
 
 export function createAdmin({ stores, buildPreview, secret, now = Date.now }) {
   const { meta, orders, previews, originals, staging } = stores;
-  const sign = payload => crypto.createHmac('sha256', secret).update('fotos-admin:' + payload).digest('base64url');
+  function sessionId(req) {
+    const match = (req.headers.get('cookie') || '').match(/(?:^|;\s*)__Secure-fotos-admin=([0-9a-f]{64})(?:;|$)/);
+    return match?.[1] ?? null;
+  }
 
-  function signedIn(req) {
-    const match = (req.headers.get('cookie') || '').match(/(?:^|;\s*)__Secure-fotos-admin=(\d{10})\.([A-Za-z0-9_-]{43})(?:;|$)/);
-    return match && Number(match[1]) > Math.floor(now() / 1000) && equal(sign(match[1]), match[2]);
+  function sessionKey(token) {
+    return 'admin-sessao/' + crypto.createHmac('sha256', token).update(secret).digest('hex');
+  }
+
+  async function signedIn(req) {
+    const token = sessionId(req);
+    if (!token) return false;
+    const session = await meta.getJSON(sessionKey(token));
+    return session?.expiresAt > now();
+  }
+
+  async function login(req) {
+    const currentTime = now();
+    const claimed = await updateList(meta, 'admin-tentativas', { count: 0, until: 0 }, current => {
+      if (current.until <= currentTime) return { count: 1, until: currentTime + LOGIN_WINDOW_MS };
+      return current.count < LOGIN_LIMIT ? { ...current, count: current.count + 1 } : null;
+    });
+    if (!claimed) return json(429, { error: 'Limite de tentativas. Aguarde até 10 minutos e tente novamente.' });
+    const { token } = await req.json();
+    if (typeof token !== 'string' || token.length > 256 || !equal(secret, token)) return json(401, { error: 'Senha incorreta.' });
+    const session = crypto.randomBytes(32).toString('hex');
+    await meta.setJSON(sessionKey(session), { expiresAt: currentTime + SESSION_SECONDS * 1000 });
+    return json(200, { ok: true }, cookie(session, SESSION_SECONDS));
   }
 
   async function saveCoupon(req) {
@@ -62,11 +87,26 @@ export function createAdmin({ stores, buildPreview, secret, now = Date.now }) {
       return json(409, { error: 'Este código já foi usado em um checkout. Crie outro código.' });
     }
     const coupon = { code, kind, value, active: body.active === true, single: body.single === true };
-    await updateList(meta, 'cupons', await getCoupons(meta), list => {
+    const saved = await updateList(meta, 'cupons', await getCoupons(meta), list => {
+      if (list.some(item => item.code === code && item.kind === 'gift')) return null;
       const others = list.filter(item => item.code !== code);
       return [...others, coupon].sort((a, b) => a.code.localeCompare(b.code));
     });
-    return json(200, { ok: true });
+    return saved ? json(200, { ok: true }) : json(409, { error: 'Este código pertence a um presente.' });
+  }
+
+  async function saveGift(req) {
+    const { ids } = await req.json();
+    if (!Array.isArray(ids) || !ids.length || ids.length > 150 || !ids.every(id => typeof id === 'string' && PHOTO_ID_RE.test(id))) {
+      return json(400, { error: 'Selecione de 1 a 150 fotos.' });
+    }
+    const known = new Set((await readCatalog(meta)).fotos.map(photo => photo.id));
+    if (!ids.every(id => known.has(id))) return json(400, { error: 'Atualize a lista de fotos antes de criar o presente.' });
+    const code = 'P-' + crypto.randomBytes(10).toString('hex').toUpperCase();
+    const gift = { code, kind: 'gift', active: true, single: true, ids: [...new Set(ids)] };
+    const saved = await updateList(meta, 'cupons', await getCoupons(meta), list =>
+      list.some(item => item.code === code) ? null : [...list, gift]);
+    return saved ? json(200, { code }) : json(409, { error: 'Crie o presente novamente.' });
   }
 
   async function discard(uploadId) {
@@ -127,13 +167,13 @@ export function createAdmin({ stores, buildPreview, secret, now = Date.now }) {
   }
 
   return async function admin(req) {
-    if (typeof secret !== 'string' || secret.length < 24) return json(503, { error: 'Configure FOTOS_ADMIN_TOKEN no Netlify.' });
+    if (typeof secret !== 'string' || secret.length < 6 || secret.length > 256) return json(503, { error: 'Configure FOTOS_ADMIN_TOKEN no Netlify.' });
     const url = new URL(req.url);
     const action = url.searchParams.get('acao');
 
     try {
       if (req.method === 'GET' && action === 'dados') {
-        if (!signedIn(req)) return json(401, { error: 'Entre para abrir o painel.' });
+        if (!(await signedIn(req))) return json(401, { error: 'Entre para abrir o painel.' });
         const [coupons, catalog] = await Promise.all([getCoupons(meta), readCatalog(meta)]);
         const cupons = await Promise.all(coupons.map(async coupon => ({
           ...coupon,
@@ -144,14 +184,14 @@ export function createAdmin({ stores, buildPreview, secret, now = Date.now }) {
       if (req.method !== 'POST') return json(405, { error: 'Método inválido.' });
       if (req.headers.get('origin') !== url.origin) return json(403, { error: 'Origem inválida.' });
 
-      if (action === 'entrar') {
-        const { token } = await req.json();
-        if (typeof token !== 'string' || token.length > 256 || !equal(secret, token)) return json(401, { error: 'Senha incorreta.' });
-        const expiry = String(Math.floor(now() / 1000) + SESSION_SECONDS);
-        return json(200, { ok: true }, cookie(expiry + '.' + sign(expiry), SESSION_SECONDS));
+      if (action === 'entrar') return await login(req);
+      if (action === 'sair') {
+        const token = sessionId(req);
+        if (token) await meta.delete(sessionKey(token));
+        return json(200, { ok: true }, cookie('', 0));
       }
-      if (action === 'sair') return json(200, { ok: true }, cookie('', 0));
-      if (!signedIn(req)) return json(401, { error: 'Sua sessão terminou. Entre novamente.' });
+      if (!(await signedIn(req))) return json(401, { error: 'Sua sessão terminou. Entre novamente.' });
+      if (action === 'presente') return await saveGift(req);
       if (action === 'cupom') return await saveCoupon(req);
       if (['parte', 'publicar', 'cancelar-envio'].includes(action)) return await upload(req, url, action);
       return json(404, { error: 'Ação inválida.' });
