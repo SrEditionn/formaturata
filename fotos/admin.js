@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const mb = 1024 * 1024;
 const chunkBytes = 3 * mb;
 const status = message => { $('status').textContent = message; };
+const selectedGifts = new Set();
 const money = cents => (cents / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
 async function api(action, options = {}) {
@@ -45,11 +46,16 @@ async function refresh() {
     const button = document.createElement('button');
     button.className = 'pill';
     button.type = 'button';
-    const value = coupon.kind === 'percent' ? coupon.value + '%' : money(coupon.value);
+    const value = coupon.kind === 'gift' ? '100% · ' + coupon.ids.length + ' foto(s)'
+      : coupon.kind === 'percent' ? coupon.value + '%' : money(coupon.value);
     const state = coupon.used ? 'usado' : coupon.active ? 'ativo' : 'inativo';
     button.textContent = coupon.code + ' · ' + value + ' · ' + state;
     button.disabled = coupon.used;
-    button.onclick = () => { editCoupon(coupon); $('codigo').focus(); };
+    button.onclick = () => {
+      if (coupon.kind === 'gift') { showGift(coupon.code); return; }
+      editCoupon(coupon);
+      $('codigo').focus();
+    };
     item.append(button);
     return item;
   });
@@ -63,7 +69,7 @@ function formHandler(id, task) {
     button.disabled = true;
     try { await task(); }
     catch (err) { status(err.message); }
-    finally { button.disabled = false; }
+    finally { if (id === 'formPresente') countGift(); else button.disabled = false; }
   };
 }
 
@@ -89,6 +95,60 @@ formHandler('formCupom', async () => {
     active: $('ativo').checked, single: $('unico').checked
   } });
   status('Cupom salvo.');
+  await refresh();
+});
+
+function showGift(code) {
+  $('linkPresente').value = location.origin + '/fotos#presente=' + encodeURIComponent(code);
+  $('codigoPresente').textContent = 'Código do cupom: ' + code;
+  $('resultadoPresente').hidden = false;
+  $('linkPresente').focus();
+}
+
+function countGift() {
+  $('totalPresente').textContent = selectedGifts.size + ' foto(s) selecionada(s)';
+  $('criarPresente').disabled = !selectedGifts.size;
+}
+
+async function loadGiftCatalog() {
+  const res = await fetch('/api/fotos/catalogo');
+  if (!res.ok) throw new Error('Não foi possível carregar as fotos.');
+  const { fotos } = await res.json();
+  const list = fotos.map((photo, i) => {
+    const label = document.createElement('label');
+    const img = document.createElement('img');
+    const check = document.createElement('input');
+    const number = document.createTextNode(' Foto ' + (i + 1));
+    img.src = photo.painel ? '/api/fotos/previa?p=' + photo.id : '/fotos/previas/' + photo.id + '.jpg';
+    img.alt = '';
+    img.loading = 'lazy';
+    check.type = 'checkbox';
+    check.checked = selectedGifts.has(photo.id);
+    check.onchange = () => {
+      if (check.checked) selectedGifts.add(photo.id);
+      else selectedGifts.delete(photo.id);
+      countGift();
+    };
+    label.append(img, check, number);
+    return label;
+  });
+  $('listaPresente').replaceChildren(...list);
+}
+
+$('escolherPresente').ontoggle = () => {
+  if ($('escolherPresente').open) loadGiftCatalog().catch(err => status(err.message));
+};
+
+$('copiarPresente').onclick = async () => {
+  try { await navigator.clipboard.writeText($('linkPresente').value); status('Link copiado.'); }
+  catch { $('linkPresente').select(); status('Selecione e copie o link.'); }
+};
+
+formHandler('formPresente', async () => {
+  const data = await api('presente', { body: { ids: [...selectedGifts] } });
+  selectedGifts.clear();
+  $('escolherPresente').open = false;
+  showGift(data.code);
   await refresh();
 });
 

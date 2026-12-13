@@ -102,3 +102,8 @@ form.admin-panel[hidden]{display:none}
 .admin-panel form .btn,form.admin-panel .btn,.admin-panel .pill{justify-self:start}
 .admin-panel .check{display:flex;align-items:center;gap:8px}
 .coupon-list{display:flex;flex-wrap:wrap;gap:8px;list-style:none;padding:0}
+.gift-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(86px,1fr));gap:8px;margin:8px 0}
+.gift-grid label{display:block;font-size:.83rem;cursor:pointer}
+.gift-grid img{display:block;width:100%;aspect-ratio:3 / 4;object-fit:contain;background:#111116;border-radius:6px}
+#resultadoPresente{margin-top:12px}
+#resultadoPresente input{width:100%;margin:5px 0}
