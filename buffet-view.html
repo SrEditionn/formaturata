@@ -288,6 +288,17 @@
     const pago = ps.reduce((s, p) => s + pagoDe(p.id), 0);
     const previsto = ps.reduce((s, p) => s + devido(p), 0);
     const convidados = ps.reduce((s, p) => s + (Number(p.conv) || 0), 0);
+    const professores = ps.filter(p => p.turma === 'prof').length;
+    const externos = ps.filter(p => p.turma === 'ext').length;
+    const alunos = ps.length - professores - externos;
+    const grupos = [
+      [alunos, 'aluno', 'alunos'],
+      [convidados, 'convidado', 'convidados'],
+      [professores, 'professor(a)', 'professores'],
+      [externos, 'externo', 'externos']
+    ].filter(([total]) => total > 0)
+      .map(([total, singular, plural]) => `${total} ${total === 1 ? singular : plural}`)
+      .join(' + ');
     const quitados = ps.filter(p => pagoDe(p.id) >= devido(p)).length;
     const falta = Math.max(0, previsto - pago);
     const pct = previsto > 0 ? Math.min(100, (pago / previsto) * 100).toFixed(1) : '0.0';
@@ -295,7 +306,7 @@
       <div class="rifa-card">
         <div class="rifa-card-label">Total de pessoas</div>
         <div class="rifa-card-value" style="color:#A78BFA">${ps.length + convidados}</div>
-        <div class="rifa-card-sub">${ps.length} alunos + ${convidados} convidados</div>
+        <div class="rifa-card-sub">${grupos}</div>
       </div>
       <div class="rifa-card">
         <div class="rifa-card-label">Arrecadado</div>
@@ -312,7 +323,7 @@
       <div class="rifa-card">
         <div class="rifa-card-label">Já quitaram</div>
         <div class="rifa-card-value" style="color:var(--text)">${quitados}</div>
-        <div class="rifa-card-sub">de ${ps.length} alunos</div>
+        <div class="rifa-card-sub">de ${ps.length} ${ps.length === 1 ? 'inscrito' : 'inscritos'}</div>
       </div>
     </div>`;
   }
@@ -371,7 +382,7 @@
         <span style="font-size:13px;font-weight:700;color:var(--text)">${esc(bf.titulo)}</span>
         <span class="badge-andamento">● Em andamento</span>
       </div>
-      <p style="font-size:.72rem;color:#94a3b8;margin-bottom:12px">Valor por pessoa: ${fmt(BF_PRICE)} (aluno e cada convidado) · Somente visualização.</p>` + bodyHTML();
+      <p style="font-size:.72rem;color:#94a3b8;margin-bottom:12px">Valor por pessoa: ${fmt(BF_PRICE)} · Somente visualização.</p>` + bodyHTML();
   }
 
   onSnapshot(doc(db, 'formatura', 'buffet'), (snap) => {
