@@ -51,7 +51,7 @@
     var resumo = d.count + (d.count === 1 ? ' foto' : ' fotos') + ' · ' + money(d.totalCents);
 
     if (d.state === 'approved') {
-      var c = statusCard('ok', '✅', 'Pagamento aprovado', resumo);
+      var c = statusCard('ok', '✅', d.gift ? 'Fotos liberadas' : 'Pagamento aprovado', resumo);
       var actions = el('div', 'actions');
       var all = el('button', 'btn', d.count === 1 ? 'Baixar a foto comprada' : 'Baixar todas as fotos compradas');
       all.onclick = function () { downloadAll(d, all); };

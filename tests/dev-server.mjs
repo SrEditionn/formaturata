@@ -38,7 +38,7 @@ const mpFetch = async (url, opts = {}) => {
 };
 const app = createApp({ stores, fetchFn: mpFetch, env: { MP_FOTOS_ACCESS_TOKEN: 'TEST-x', MP_FOTOS_WEBHOOK_SECRET: SECRET, FOTOS_SITE_URL: SITE } });
 
-const routes = { '/api/fotos/checkout': app.checkout, '/api/fotos/pedido': app.pedido, '/api/fotos/download': app.download, '/api/fotos/webhook': app.webhook };
+const routes = { '/api/fotos/catalogo': app.catalogo, '/api/fotos/cupom': app.cupom, '/api/fotos/checkout': app.checkout, '/api/fotos/pedido': app.pedido, '/api/fotos/download': app.download, '/api/fotos/webhook': app.webhook };
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.jpg': 'image/jpeg' };
 
 function signed(paymentId) {

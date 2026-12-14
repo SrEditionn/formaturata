@@ -9,12 +9,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import opentype from 'opentype.js';
-
-const require = createRequire(import.meta.url);
+import { buildPreview } from './fotos-imagem.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
 
@@ -25,7 +22,6 @@ const srcDir = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--mar
 const MARCA = (opt('--marca', 'FORMATURA 2026') || '').toUpperCase();
 const SO_PREVIAS = flag('--so-previas');
 const OTIMIZAR = flag('--otimizar'); // reduz o ORIGINAL enviado: lado maior 3600 px, qualidade 92 (arquivo bem menor)
-const PREVIEW_SIDE = 500;
 
 if (!srcDir) {
   console.error('Uso: node preparar-fotos.mjs <pasta-com-as-fotos> [--so-previas] [--otimizar] [--marca "TEXTO"]');
@@ -45,38 +41,6 @@ const rel = path.relative(repoRoot, src);
 if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
   console.error('✖ A pasta das fotos está DENTRO do repositório. Mova-a para fora (ex.: Documentos) para os originais não irem para o GitHub.');
   process.exit(1);
-}
-
-// ── marca d'água em vetor (sem depender de fontes instaladas no computador) ──
-function textPath(text, size) {
-  const fontFile = require.resolve('@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-800-normal.woff');
-  return fs.readFile(fontFile).then((buf) => {
-    const font = opentype.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-    const p = font.getPath(text, 0, 0, size, { letterSpacing: 0.08 });
-    const bb = p.getBoundingBox();
-    return { d: p.toPathData(2), w: bb.x2 - bb.x1, x1: bb.x1, y1: bb.y1, y2: bb.y2 };
-  });
-}
-
-async function watermarkSvg(w, h) {
-  const size = Math.max(15, Math.round(Math.min(w, h) * 0.058));
-  const t = await textPath(MARCA, size);
-  const tileW = Math.round(t.w + size * 1.6);
-  const tileH = Math.round(size * 3.1);
-  const tx = (tileW - t.w) / 2 - t.x1;
-  const ty = tileH / 2 - (t.y1 + t.y2) / 2;
-  // Dois traços: contorno escuro + preenchimento claro → visível em fundo claro e escuro
-  const glyph = `<path d="${t.d}" transform="translate(${tx.toFixed(1)} ${ty.toFixed(1)})"`;
-  const tile = `${glyph} fill="none" stroke="#000" stroke-opacity=".42" stroke-width="${(size * 0.12).toFixed(2)}" stroke-linejoin="round"/>` +
-               `${glyph} fill="#fff" fill-opacity=".62"/>`;
-  // Duas linhas por telha; a de baixo fica deslocada meia telha (com cópia de cada lado para o texto não ser cortado)
-  const row = (dx, dy) => `<g transform="translate(${dx} ${dy})">${tile}</g>`;
-  const cell = row(0, 0) + row(tileW / 2, tileH) + row(-tileW / 2, tileH);
-  return Buffer.from(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">` +
-    `<defs><pattern id="m" width="${tileW}" height="${tileH * 2}" patternUnits="userSpaceOnUse" patternTransform="rotate(-30 ${w / 2} ${h / 2})">` +
-    `${cell}</pattern></defs><rect width="100%" height="100%" fill="url(#m)"/></svg>`
-  );
 }
 
 // ── leitura da pasta ──
@@ -104,11 +68,9 @@ for (const name of jpgs) {
   if (vistos.has(id)) { console.warn(`⚠ ${name} é idêntica a outra foto — ignorada`); continue; }
   vistos.add(id);
 
-  const base = sharp(buf).rotate().resize({ width: PREVIEW_SIDE, height: PREVIEW_SIDE, fit: 'inside', withoutEnlargement: true });
-  const { data: resized, info } = await base.toBuffer({ resolveWithObject: true });
-  const wm = await watermarkSvg(info.width, info.height);
-  await sharp(resized).composite([{ input: wm }]).jpeg({ quality: 74, mozjpeg: true }).toFile(path.join(outDir, id + '.jpg')); // sem EXIF/GPS
-  
+  const { data: preview, info } = await buildPreview(buf, MARCA);
+  await fs.writeFile(path.join(outDir, id + '.jpg'), preview);
+
   let enviar = buf;
   if (OTIMIZAR) enviar = await sharp(buf).rotate().resize({ width: 3600, height: 3600, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 92, mozjpeg: true }).toBuffer();
   catalogo.push({ id, w: info.width, h: info.height, bytes: 0 });

@@ -98,3 +98,12 @@
   for = "/musicas"
   [headers.values]
     X-Robots-Tag = "noindex, nofollow, noarchive"
+
+[[redirects]]
+  from = "/fotos/admin"
+  to = "/fotos/admin.html"
+  status = 200
+
+[functions.fotos-admin]
+  external_node_modules = ["sharp"]
+  included_files = ["node_modules/@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-800-normal.woff"]
