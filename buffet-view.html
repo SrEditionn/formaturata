@@ -293,6 +293,11 @@
     const pct = previsto > 0 ? Math.min(100, (pago / previsto) * 100).toFixed(1) : '0.0';
     return `<div class="rifa-cards">
       <div class="rifa-card">
+        <div class="rifa-card-label">Total de pessoas</div>
+        <div class="rifa-card-value" style="color:#A78BFA">${ps.length + convidados}</div>
+        <div class="rifa-card-sub">${ps.length} alunos + ${convidados} convidados</div>
+      </div>
+      <div class="rifa-card">
         <div class="rifa-card-label">Arrecadado</div>
         <div class="rifa-card-value" style="color:#34D399">${fmt(pago)}</div>
         <div class="rifa-card-sub">de ${fmt(previsto)}</div>
@@ -303,11 +308,6 @@
         <div class="rifa-card-label">Falta arrecadar</div>
         <div class="rifa-card-value" style="color:#f59e0b">${fmt(falta)}</div>
         <div class="rifa-card-sub">${ps.length - quitados} sem quitar</div>
-      </div>
-      <div class="rifa-card">
-        <div class="rifa-card-label">Pessoas no buffet</div>
-        <div class="rifa-card-value" style="color:#A78BFA">${ps.length + convidados}</div>
-        <div class="rifa-card-sub">${ps.length} alunos + ${convidados} convidados</div>
       </div>
       <div class="rifa-card">
         <div class="rifa-card-label">Já quitaram</div>
