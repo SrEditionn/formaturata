@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { COUPON_RE, PHOTO_ID_RE, getCoupons, normalizeCode, readCatalog } from './ofertas.mjs';
+import { COUPON_RE, PHOTO_ID_RE, applyCatalogOps, getCoupons, normalizeCode, readCatalog } from './ofertas.mjs';
 
 export const CHUNK_BYTES = 3 * 1024 * 1024;
 export const MAX_UPLOAD_BYTES = 18 * 1024 * 1024;
@@ -109,6 +109,23 @@ export function createAdmin({ stores, buildPreview, secret, now = Date.now }) {
     return saved ? json(200, { code }) : json(409, { error: 'Crie o presente novamente.' });
   }
 
+  async function editCatalog(op) {
+    const base = (await readCatalog(meta, [])).fotos;
+    return updateList(meta, 'catalogo-operacoes', [], list => {
+      const active = new Set(applyCatalogOps(base, list).map(photo => photo.id));
+      if (op.remove && !active.has(op.remove)) return null;
+      if (op.photo && active.has(op.photo.id)) return null;
+      return [...list, op];
+    });
+  }
+
+  async function removePhoto(req) {
+    const { id } = await req.json();
+    if (typeof id !== 'string' || !PHOTO_ID_RE.test(id)) return json(400, { error: 'Foto inválida.' });
+    const removed = await editCatalog({ remove: id });
+    return removed ? json(200, { ok: true }) : json(404, { error: 'A foto já saiu da galeria.' });
+  }
+
   async function discard(uploadId) {
     await Promise.allSettled(Array.from({ length: MAX_PARTS }, (_, i) => staging.delete(uploadId + '/' + i)));
   }
@@ -132,7 +149,10 @@ export function createAdmin({ stores, buildPreview, secret, now = Date.now }) {
       return json(200, { ok: true });
     }
 
-    const { parts, size } = await req.json();
+    const { parts, size, replaces } = await req.json();
+    if (replaces !== undefined && (typeof replaces !== 'string' || !PHOTO_ID_RE.test(replaces))) {
+      return json(400, { error: 'Foto para substituir inválida.' });
+    }
     if (!Number.isInteger(size) || size < 1 || size > MAX_UPLOAD_BYTES || parts !== Math.ceil(size / CHUNK_BYTES)) {
       return json(400, { error: 'Envie um JPG de até 18 MB.' });
     }
@@ -143,9 +163,15 @@ export function createAdmin({ stores, buildPreview, secret, now = Date.now }) {
     const original = Buffer.concat(data.map(part => Buffer.from(part)));
     const id = crypto.createHash('sha256').update(original).digest('hex').slice(0, 12);
     const catalog = await readCatalog(meta);
+    if (replaces && !catalog.fotos.some(photo => photo.id === replaces)) {
+      await discard(uploadId);
+      return json(409, { error: 'A foto a substituir já saiu da galeria.' });
+    }
     if (catalog.fotos.some(photo => photo.id === id)) {
       await discard(uploadId);
-      return json(200, { ok: true, duplicate: true });
+      return replaces
+        ? json(409, { error: 'O JPG escolhido já está na galeria. A foto anterior continua publicada.' })
+        : json(200, { ok: true, duplicate: true });
     }
 
     let preview;
@@ -160,9 +186,9 @@ export function createAdmin({ stores, buildPreview, secret, now = Date.now }) {
       previews.set(id, preview.data, { onlyIfNew: true }),
     ]);
     const photo = { id, w: preview.info.width, h: preview.info.height, bytes: size };
-    const added = await updateList(meta, 'catalogo-painel', [], list =>
-      list.some(item => item.id === id) ? null : [...list, photo]);
+    const added = await editCatalog({ ...(replaces ? { remove: replaces } : {}), photo });
     await discard(uploadId);
+    if (!added && replaces) return json(409, { error: 'O catálogo mudou. Atualize a lista antes de substituir.' });
     return json(200, { ok: true, duplicate: !added });
   }
 
@@ -192,6 +218,7 @@ export function createAdmin({ stores, buildPreview, secret, now = Date.now }) {
       }
       if (!(await signedIn(req))) return json(401, { error: 'Sua sessão terminou. Entre novamente.' });
       if (action === 'presente') return await saveGift(req);
+      if (action === 'retirar-foto') return await removePhoto(req);
       if (action === 'cupom') return await saveCoupon(req);
       if (['parte', 'publicar', 'cancelar-envio'].includes(action)) return await upload(req, url, action);
       return json(404, { error: 'Ação inválida.' });

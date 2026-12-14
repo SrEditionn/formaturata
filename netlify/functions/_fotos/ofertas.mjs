@@ -11,14 +11,28 @@ export async function getCoupons(meta) {
   return (await meta.getJSON('cupons')) ?? [DEFAULT_COUPON];
 }
 
-export async function readCatalog(meta) {
-  const [base, extra] = await Promise.all([meta.getJSON('catalogo'), meta.getJSON('catalogo-painel')]);
+export function applyCatalogOps(fotos, ops) {
+  const result = [...fotos];
+  for (const op of ops) {
+    const index = op.remove ? result.findIndex(photo => photo.id === op.remove) : -1;
+    if (op.photo) result.splice(index < 0 ? result.length : index, index < 0 ? 0 : 1, { ...op.photo, painel: true });
+    else if (index >= 0) result.splice(index, 1);
+  }
+  return result;
+}
+
+export async function readCatalog(meta, operations) {
+  const [base, extra, savedOps] = await Promise.all([
+    meta.getJSON('catalogo'),
+    meta.getJSON('catalogo-painel'),
+    operations ?? meta.getJSON('catalogo-operacoes'),
+  ]);
   const fotos = new Map((base?.fotos ?? []).map(photo => [photo.id, photo]));
   for (const photo of extra ?? []) {
     // A referência ao arquivo privado original continua usando o mesmo ID.
     if (!fotos.has(photo.id)) fotos.set(photo.id, { ...photo, painel: true });
   }
-  return { versao: 1, precoCentavos: PRICE_CENTS, fotos: [...fotos.values()] };
+  return { versao: 1, precoCentavos: PRICE_CENTS, fotos: applyCatalogOps([...fotos.values()], savedOps ?? []) };
 }
 
 export async function quoteOrder({ meta, orders }, ids, rawCode, { autoGift = false, redeemHash } = {}) {

@@ -225,11 +225,6 @@
   fetch('/api/fotos/catalogo').then(function (r) {
     if (!r.ok) throw new Error('Catálogo indisponível');
     return r.json();
-  }).catch(function () {
-    return fetch('/fotos/catalogo.json').then(function (r) {
-      if (!r.ok) throw new Error('Catálogo indisponível');
-      return r.json();
-    });
   }).then(function (c) {
     fotos = c.fotos || [];
     if (!fotos.length) { msg.textContent = 'As fotos ainda não foram publicadas. Volte em breve!'; return; }
