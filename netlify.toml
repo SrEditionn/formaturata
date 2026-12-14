@@ -74,3 +74,27 @@
   [headers.values]
     Cache-Control = "public, max-age=60, must-revalidate"
     X-Robots-Tag = "noindex, nofollow, noarchive"
+
+# ───────────── Página /musicas (escolha da música de cada aluno) ─────────────
+[[redirects]]
+  from = "/musicas"
+  to = "/musicas/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/musicas/admin"
+  to = "/musicas/admin.html"
+  status = 200
+
+# O player do YouTube exige Referer (por isso não usamos same-origin aqui) e permite só os domínios do YouTube
+[[headers]]
+  for = "/musicas/*"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Content-Security-Policy = "default-src 'self'; script-src 'self' https://www.youtube.com https://s.ytimg.com; frame-src https://www.youtube.com https://www.youtube-nocookie.com; img-src 'self' data: blob: https://i.ytimg.com; media-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+
+[[headers]]
+  for = "/musicas"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive"

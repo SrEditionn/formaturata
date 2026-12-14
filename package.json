@@ -6,6 +6,9 @@
     "@netlify/blobs": "^10.7.13"
   },
   "scripts": {
-    "test": "node --test tests/fotos.test.mjs"
+    "test": "node --test tests/fotos.test.mjs tests/musicas.test.mjs"
+  },
+  "devDependencies": {
+    "@breezystack/lamejs": "^1.2.7"
   }
 }
