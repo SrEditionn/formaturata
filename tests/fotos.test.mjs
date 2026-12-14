@@ -449,3 +449,36 @@ test('senha curta tem limite de tentativas e sair invalida a sessão no servidor
   assert.equal((await admin(post(api + 'sair', {}, headers))).status, 200);
   assert.equal((await admin(get(api + 'dados', headers))).status, 401);
 });
+
+test('substituir e retirar fotos afeta só novos pedidos e preserva downloads já comprados', async () => {
+  const ctx = setup();
+  const purchase = await buy(ctx, [A, B]);
+  pay(ctx, purchase.orderId);
+  await ctx.app.webhook(signedWebhook(9001));
+  const admin = createAdmin({ stores: ctx.stores, secret: 'H7w9sY', buildPreview });
+  const api = '/api/fotos/admin?acao=';
+  const login = await admin(post(api + 'entrar', { token: 'H7w9sY' }));
+  const headers = { cookie: cookieOf(login) };
+  const fromGallery = async () => (await (await ctx.app.catalogo(get('/api/fotos/catalogo'))).json()).fotos.map(photo => photo.id);
+  assert.equal((await admin(post(api + 'retirar-foto', { id: B }))).status, 401);
+
+  const jpg = await sharp({ create: { width: 640, height: 800, channels: 3, background: '#cccccc' } }).jpeg().toBuffer();
+  const pending = 'b'.repeat(32);
+  const payload = { parts: 1, size: jpg.length, replaces: A };
+  const send = async () => admin(post(api + 'publicar&id=' + pending, payload, headers));
+  assert.equal((await send()).status, 409);
+  assert.deepEqual(await fromGallery(), [A, B, C]);
+  assert.equal((await admin(new Request(SITE + api + 'parte&id=' + pending + '&parte=0', {
+    method: 'POST', headers: { ...headers, origin: SITE }, body: jpg,
+  }))).status, 200);
+  assert.equal((await send()).status, 200);
+  const newId = crypto.createHash('sha256').update(jpg).digest('hex').slice(0, 12);
+  assert.deepEqual(await fromGallery(), [newId, B, C]);
+  assert.equal((await admin(post(api + 'retirar-foto', { id: B }, headers))).status, 200);
+  assert.deepEqual(await fromGallery(), [newId, C]);
+  for (const id of [A, B]) {
+    assert.equal((await ctx.app.checkout(post('/api/fotos/checkout', { ids: [id] }))).status, 400);
+    assert.equal((await ctx.app.download(get('/api/fotos/download?o=' + purchase.orderId + '&p=' + id, { cookie: purchase.cookie }))).status, 200);
+  }
+  assert.equal((await buy(ctx, [newId])).totalCents, 500);
+});

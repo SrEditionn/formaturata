@@ -107,3 +107,8 @@ form.admin-panel[hidden]{display:none}
 .gift-grid img{display:block;width:100%;aspect-ratio:3 / 4;object-fit:contain;background:#111116;border-radius:6px}
 #resultadoPresente{margin-top:12px}
 #resultadoPresente input{width:100%;margin:5px 0}
+
+.catalog-admin{display:grid;grid-template-columns:repeat(auto-fill,minmax(125px,1fr));gap:12px;margin:8px 0}
+.catalog-admin>div{display:grid;gap:5px;padding:6px;border:1px solid var(--border);border-radius:8px}
+.catalog-admin img{display:block;width:100%;aspect-ratio:3 / 4;object-fit:contain;background:#111116;border-radius:5px}
+.catalog-admin button{justify-content:center;min-height:36px}
