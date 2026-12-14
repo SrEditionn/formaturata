@@ -28,6 +28,14 @@ if (!srcDir) {
   process.exit(1);
 }
 
+import { existsSync } from 'node:fs';
+if (!existsSync(path.join(repoRoot, 'netlify.toml'))) {
+  console.error('✖ Este script precisa ficar na pasta "scripts" do repositório formaturata (a pasta acima dele deve ter o netlify.toml).');
+  console.error('  Hoje ele está em: ' + here);
+  console.error('  Baixe o repositório (git clone, branch fotos-formatura) e rode de dentro de formaturata\\scripts. Não copie só o arquivo.');
+  process.exit(1);
+}
+
 const src = path.resolve(srcDir);
 const rel = path.relative(repoRoot, src);
 if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
