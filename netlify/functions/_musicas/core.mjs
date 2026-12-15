@@ -6,6 +6,7 @@ import { mp3Info } from './mp3.mjs';
 
 export const MAX_SECONDS = 40;
 export const MAX_AUDIO_BYTES = 2.5 * 1024 * 1024; // 40 s a 320 kbps ≈ 1,6 MB
+const UNKNOWN_YOUTUBE_TITLE = 'Música do YouTube';
 const VIDEO_RE = /^[A-Za-z0-9_-]{11}$/;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -31,7 +32,25 @@ export function parseYoutubeId(input) {
 const isoToSeconds = (iso) => { const m = String(iso || '').match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/); return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0; };
 const asciiName = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w.\- ]/g, '_');
 
-export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.now() }) {
+function musicTitle(record) {
+  const title = record.youtube?.title || record.audio?.title;
+  if (!title || (record.choice === 'youtube' && title === UNKNOWN_YOUTUBE_TITLE)) return '';
+  return title.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+    .replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function isDuplicate(roster, id, choice) {
+  if (choice.choice === 'livre') return false;
+  const title = musicTitle(choice);
+  return Object.entries(roster).some(([otherId, other]) =>
+    otherId !== id && other.choice !== 'livre' && (
+      (choice.youtube && choice.youtube.videoId === other.youtube?.videoId) ||
+      (choice.audioHash && choice.audioHash === other.audioHash) ||
+      (title && title === musicTitle(other))
+    ));
+}
+
+export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.now(), searchCache = new Map() }) {
   const { records, audio } = stores;
   const find = (id) => ALUNOS.find((a) => a.id === id) || null;
   const authOwner = (req, rec) => !!rec && !!rec.tokenHash && safeEqual(sha256(req.headers.get('x-edit-token') || ''), rec.tokenHash);
@@ -40,26 +59,49 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
   const canEdit = (req, rec) => !rec || authOwner(req, rec) || rec.open === true;
   const view = (rec) => ({ choice: rec.choice, youtube: rec.youtube || null, audio: rec.audio || null, updatedAt: rec.updatedAt });
 
-  async function issueToken(old) { // primeira vez (ou edição liberada pelo admin) → novo token
+  function issueToken(old) {
     if (old && !old.open && old.tokenHash) return { token: null, tokenHash: old.tokenHash };
     const token = crypto.randomBytes(24).toString('base64url');
     return { token, tokenHash: sha256(token) };
   }
 
-  async function store(id, old, patch, req) {
-    const { token, tokenHash } = await issueToken(old);
-    const rec = { id, name: find(id).name, tokenHash, open: false, createdAt: old?.createdAt || now(), ...patch, updatedAt: now() };
-    if (old?.audio && rec.choice !== 'arquivo') await audio.delete(id).catch(() => {});
-    await records.setJSON('s/' + id, rec);
-    return json(200, { ...view(rec), ...(token ? { token } : {}) });
+  async function changeRecord(id, change) {
+    // A single conditional write checks uniqueness and saves the choice together.
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const { data, etag } = await records.read();
+      const previous = data[id];
+      const { next, response } = change(previous, data);
+      if (!next || await records.write({ ...data, [id]: next }, etag)) return { previous, response };
+    }
+    return { response: json(503, { error: 'indisponivel' }) };
+  }
+
+  async function store(id, patch, req, denied = 'ja_enviado') {
+    const { previous, response } = await changeRecord(id, (old, roster) => {
+      if (!canEdit(req, old)) return { response: json(403, { error: denied }) };
+      if (isDuplicate(roster, id, patch)) return { response: json(409, { error: 'musica_duplicada' }) };
+      const { token, tokenHash } = issueToken(old);
+      const next = { id, name: find(id).name, tokenHash, open: false, createdAt: old?.createdAt || now(), ...patch, updatedAt: now() };
+      return { next, response: json(200, { ...view(next), ...(token ? { token } : {}) }) };
+    });
+    if (response.ok && previous?.audio) await audio.delete(previous.audioKey || id).catch(() => {});
+    return response;
+  }
+
+  async function readRoster(project) {
+    const { data } = await records.read();
+    return ALUNOS.map((a) => project(a, data[a.id]));
   }
 
   // GET /api/musicas/alunos
   async function alunos(req) {
     if (req.method !== 'GET') return json(405, { error: 'metodo' });
-    const out = [];
-    for (const a of ALUNOS) { const r = await records.getJSON('s/' + a.id); out.push({ id: a.id, name: a.name, choice: r ? r.choice : null }); }
-    return json(200, { alunos: out });
+    try {
+      return json(200, { alunos: await readRoster((a, r) => ({ ...a, choice: r?.choice ?? null })) });
+    } catch (error) {
+      console.error('[musicas] alunos:', error.name, error.message);
+      return json(503, { error: 'indisponivel', alunos: ALUNOS });
+    }
   }
 
   // GET /api/musicas/aluno?id=
@@ -67,7 +109,8 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
     if (req.method !== 'GET') return json(405, { error: 'metodo' });
     const id = new URL(req.url).searchParams.get('id') || '';
     const a = find(id); if (!a) return json(404, { error: 'nao_encontrado' });
-    const rec = await records.getJSON('s/' + id);
+    const { data } = await records.read();
+    const rec = data[id];
     const owner = authOwner(req, rec);
     return json(200, { id, name: a.name, enviado: !!rec, editable: canEdit(req, rec), record: owner ? view(rec) : null });
   }
@@ -79,10 +122,11 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
     if (!(req.headers.get('content-type') || '').includes('application/json')) return json(415, { error: 'formato' });
     let b; try { b = await req.json(); } catch { return json(400, { error: 'json' }); }
     const id = String(b?.id || ''); if (!find(id)) return json(404, { error: 'nao_encontrado' });
-    const old = await records.getJSON('s/' + id);
+    const { data } = await records.read();
+    const old = data[id];
     if (!canEdit(req, old)) return json(403, { error: 'ja_enviado' });
 
-    if (b.choice === 'livre') return store(id, old, { choice: 'livre' }, req);
+    if (b.choice === 'livre') return store(id, { choice: 'livre' }, req);
     if (b.choice !== 'youtube') return json(400, { error: 'escolha' });
 
     let videoId = b.link ? parseYoutubeId(b.link) : String(b.videoId || '');
@@ -99,18 +143,19 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
       if (r.status === 404 || r.status === 401 || r.status === 403) return json(400, { error: 'video_indisponivel' });
       if (r.ok) { const o = await r.json(); title = clean(o.title, 120) || title; channel = clean(o.author_name, 80) || channel; }
     } catch { /* YouTube fora do ar para o servidor: aceita com o título que o navegador mandou */ }
-    return store(id, old, { choice: 'youtube', youtube: { videoId, title: title || 'Música do YouTube', channel, start, end } }, req);
+    return store(id, { choice: 'youtube', youtube: { videoId, title: title || UNKNOWN_YOUTUBE_TITLE, channel, start, end } }, req);
   }
 
   // PUT /api/musicas/audio?id=&name=   (corpo = MP3 já cortado)   |   GET (dono ou admin)
   async function audioHandler(req) {
     const u = new URL(req.url); const id = u.searchParams.get('id') || '';
     const a = find(id); if (!a) return json(404, { error: 'nao_encontrado' });
-    const rec = await records.getJSON('s/' + id);
+    const { data } = await records.read();
+    const rec = data[id];
 
     if (req.method === 'GET') {
       if (!rec || rec.choice !== 'arquivo' || (!isAdmin(req) && !authOwner(req, rec))) return json(404, { error: 'sem_audio' });
-      const st = await audio.getStream(id); if (!st) return json(404, { error: 'sem_audio' });
+      const st = await audio.getStream(rec.audioKey || id); if (!st) return json(404, { error: 'sem_audio' });
       const fn = a.name + '.mp3';
       return new Response(st, { headers: { 'content-type': 'audio/mpeg', 'content-disposition': `attachment; filename="${asciiName(fn)}"; filename*=UTF-8''${encodeURIComponent(fn)}`, 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'x-robots-tag': 'noindex' } });
     }
@@ -123,19 +168,23 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
     const info = mp3Info(buf);
     if (info.frames < 10) return json(400, { error: 'mp3_invalido' });
     if (info.seconds > MAX_SECONDS + 0.5) return json(400, { error: 'mais_de_40s', seconds: Math.round(info.seconds * 10) / 10 });
-    await audio.setBinary(id, buf);
+    const audioKey = id + '/' + crypto.randomUUID();
     const audioMeta = { size: buf.length, seconds: Math.round(info.seconds * 10) / 10, kbps: Math.round(info.bitrate / 1000), title: clean(u.searchParams.get('name'), 100) };
-    return store(id, rec, { choice: 'arquivo', audio: audioMeta }, req);
+    const patch = { choice: 'arquivo', audio: audioMeta, audioKey, audioHash: sha256(buf) };
+    if (isDuplicate(data, id, patch)) return json(409, { error: 'musica_duplicada' });
+    await audio.setBinary(audioKey, buf);
+    const response = await store(id, patch, req, 'sem_permissao');
+    if (!response.ok) await audio.delete(audioKey).catch(() => {});
+    return response;
   }
 
   // GET /api/musicas/buscar?q=  — pesquisa no YouTube (API oficial; precisa de MUSICAS_YT_API_KEY)
-  const cache = new Map();
   async function buscar(req) {
     if (req.method !== 'GET') return json(405, { error: 'metodo' });
     if (!env.MUSICAS_YT_API_KEY) return json(503, { error: 'sem_chave' });
     const q = clean(new URL(req.url).searchParams.get('q'), 100);
     if (q.length < 3) return json(400, { error: 'curto' });
-    const key = q.toLowerCase(), hit = cache.get(key);
+    const key = q.toLowerCase(), hit = searchCache.get(key);
     if (hit && now() - hit.at < 6 * 3600 * 1000) return json(200, { resultados: hit.data });
     try {
       const k = encodeURIComponent(env.MUSICAS_YT_API_KEY);
@@ -145,7 +194,7 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
       const d = ids.length ? await (await fetchFn(`https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${ids.join(',')}&key=${k}`, { signal: AbortSignal.timeout(8000) })).json() : { items: [] };
       const dur = new Map((d.items || []).map((x) => [x.id, isoToSeconds(x.contentDetails?.duration)]));
       const data = (s.items || []).filter((x) => ids.includes(x.id.videoId)).map((x) => ({ id: x.id.videoId, title: clean(x.snippet?.title, 120), channel: clean(x.snippet?.channelTitle, 80), thumb: `https://i.ytimg.com/vi/${x.id.videoId}/mqdefault.jpg`, seconds: dur.get(x.id.videoId) || 0 }));
-      cache.set(key, { at: now(), data });
+      searchCache.set(key, { at: now(), data });
       return json(200, { resultados: data });
     } catch (e) { console.error('[musicas] busca:', e.message); return json(502, { error: 'busca' }); }
   }
@@ -157,13 +206,15 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
     if (req.method === 'POST') {
       if (!sameOrigin(req)) return json(403, { error: 'origem' });
       let b; try { b = await req.json(); } catch { return json(400, { error: 'json' }); }
-      const rec = await records.getJSON('s/' + String(b?.id || '')); if (!rec) return json(404, { error: 'nao_encontrado' });
-      rec.open = true; await records.setJSON('s/' + rec.id, rec); return json(200, { ok: true });
+      const id = String(b?.id || '');
+      if (!find(id)) return json(404, { error: 'nao_encontrado' });
+      const { response } = await changeRecord(id, (record) => record
+        ? { next: { ...record, open: true }, response: json(200, { ok: true }) }
+        : { response: json(404, { error: 'nao_encontrado' }) });
+      return response;
     }
     if (req.method !== 'GET') return json(405, { error: 'metodo' });
-    const out = [];
-    for (const a of ALUNOS) { const r = await records.getJSON('s/' + a.id); out.push({ id: a.id, name: a.name, record: r ? { ...view(r), open: !!r.open } : null }); }
-    return json(200, { alunos: out });
+    return json(200, { alunos: await readRoster((a, r) => ({ ...a, record: r ? { ...view(r), open: !!r.open } : null })) });
   }
 
   return { alunos, aluno, escolher, audio: audioHandler, buscar, admin };

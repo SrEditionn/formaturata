@@ -1,5 +1,5 @@
-import { getApp } from './_musicas/runtime.mjs';
+import { handle } from './_musicas/runtime.mjs';
 
-export default async (req) => getApp().aluno(req);
+export default handle('aluno');
 
 export const config = { path: '/api/musicas/aluno' };

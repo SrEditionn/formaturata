@@ -1,14 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { Mp3Encoder } from '@breezystack/lamejs';
 import { createApp, parseYoutubeId } from '../netlify/functions/_musicas/core.mjs';
 import { mp3Info } from '../netlify/functions/_musicas/mp3.mjs';
+import { memoryMusicStores } from './memory-musicas.mjs';
 
 const SITE = 'https://ta3.example.app';
-const mem = () => { const m = new Map(); return { m,
-  async getJSON(k) { return m.has(k) ? structuredClone(m.get(k)) : null; }, async setJSON(k, v) { m.set(k, structuredClone(v)); },
-  async getStream(k) { return m.has(k) ? new Response(m.get(k)).body : null; }, async setBinary(k, b) { m.set(k, b); }, async delete(k) { m.delete(k); } }; };
-
 // MP3 de verdade (tom senoidal) com a duração pedida, 320 kbps
 function makeMp3(seconds, kbps = 320) {
   const enc = new Mp3Encoder(1, 44100, kbps), n = Math.round(44100 * seconds), pcm = new Int16Array(n);
@@ -21,8 +19,8 @@ const ytFetch = (status = 200, body = { title: 'Evidências', author_name: 'Chit
   if (String(url).includes('youtube.com/oembed')) return new Response(JSON.stringify(body), { status });
   throw new Error('rede inesperada ' + url);
 };
-const setup = (extra = {}) => { const stores = { records: mem(), audio: mem() };
-  return { stores, app: createApp({ stores, fetchFn: ytFetch(), env: { MUSICAS_ADMIN_KEY: 'chave-admin', ...extra.env }, ...extra.app }) }; };
+const setup = (extra = {}) => { const { stores, blobs } = memoryMusicStores();
+  return { stores, blobs, app: createApp({ stores, fetchFn: ytFetch(), env: { MUSICAS_ADMIN_KEY: 'chave-admin', ...extra.env }, ...extra.app }) }; };
 const post = (p, b, h = {}) => new Request(SITE + p, { method: 'POST', headers: { 'content-type': 'application/json', origin: SITE, ...h }, body: JSON.stringify(b) });
 const get = (p, h = {}) => new Request(SITE + p, { headers: h });
 const put = (p, body, h = {}) => new Request(SITE + p, { method: 'PUT', headers: { origin: SITE, 'content-type': 'audio/mpeg', ...h }, body });
@@ -61,7 +59,9 @@ test('YouTube: guarda id e trecho; título vem do YouTube; máx. 40 s; só YouTu
   assert.equal((await bad({ videoId: 'dQw4w9WgXcQ', start: 0, end: 41 })).error, 'trecho_longo');
   assert.equal((await bad({ videoId: 'dQw4w9WgXcQ', start: 50, end: 50 })).error, 'trecho');
   assert.equal((await bad({ videoId: 'dQw4w9WgXcQ', start: -5, end: 20 })).error, 'trecho');
-  assert.equal((await bad({ videoId: 'dQw4w9WgXcQ', start: 0, end: 40 })).youtube.end, 40);
+  const edited = await app.escolher(post('/api/musicas/escolher',
+    { id: 'a02', choice: 'youtube', videoId: 'dQw4w9WgXcQ', start: 0, end: 40 }, { 'x-edit-token': d.token }));
+  assert.equal((await edited.json()).youtube.end, 40);
 });
 
 test('vídeo removido/privado é recusado; YouTube fora do ar não trava o envio', async () => {
@@ -97,9 +97,9 @@ test('o servidor mede o MP3: 40 s passa, 41 s+ não passa', async () => {
   assert.ok(ok.length < 2.5 * 1024 * 1024, 'um trecho de 40 s em 320 kbps cabe no limite');
   const { app, stores } = setup();
   const r = await app.audio(put('/api/musicas/audio?id=a06&name=Minha%20m%C3%BAsica', ok));
-  const d = await r.json(); assert.equal(r.status, 200); assert.equal(d.choice, 'arquivo'); assert.equal(d.audio.kbps, 320); assert.ok(stores.audio.m.has('a06'));
+  const d = await r.json(); assert.equal(r.status, 200); assert.equal(d.choice, 'arquivo'); assert.equal(d.audio.kbps, 320); assert.equal(stores.audio.files.size, 1);
   const r2 = await app.audio(put('/api/musicas/audio?id=a07', longo)); assert.equal(r2.status, 400); assert.equal((await r2.json()).error, 'mais_de_40s');
-  assert.ok(!stores.audio.m.has('a07'));
+  assert.equal(stores.audio.files.size, 1);
 });
 
 test('arquivo que não é MP3, vazio ou grande demais é recusado', async () => {
@@ -122,9 +122,9 @@ test('áudio de outro aluno não é sobrescrito; só dono/admin baixam; nome do 
 
 test('trocar de arquivo para YouTube apaga o MP3 guardado', async () => {
   const { app, stores } = setup(); const d = await (await app.audio(put('/api/musicas/audio?id=a10', makeMp3(10)))).json();
-  assert.ok(stores.audio.m.has('a10'));
+  assert.equal(stores.audio.files.size, 1);
   await app.escolher(post('/api/musicas/escolher', { id: 'a10', choice: 'youtube', videoId: 'dQw4w9WgXcQ', start: 0, end: 20 }, { 'x-edit-token': d.token }));
-  assert.ok(!stores.audio.m.has('a10'));
+  assert.equal(stores.audio.files.size, 0);
 });
 
 test('busca no YouTube: usa a API oficial, tem cache e avisa quando falta a chave', async () => {
@@ -152,4 +152,63 @@ test('admin: exige a chave, lista tudo sem token e libera a edição de quem per
   assert.ok(novo.token && novo.token !== d.token);
   assert.equal((await app.escolher(post('/api/musicas/escolher', { id: 'a11', choice: 'livre' }, { 'x-edit-token': d.token }))).status, 403);
   assert.equal((await setup({ env: { MUSICAS_ADMIN_KEY: '' } }).app.admin(get('/api/musicas/admin'))).status, 503);
+});
+
+test('bloqueia o mesmo vídeo ou título, inclusive escolhas já salvas antes da atualização', async () => {
+  const { app, blobs, stores } = setup({ app: { fetchFn: ytFetch(503, {}) } });
+  const token = 'token-antigo';
+  await blobs.setJSON('s/a01', {
+    id: 'a01',
+    choice: 'youtube',
+    tokenHash: createHash('sha256').update(token).digest('hex'),
+    youtube: { videoId: 'dQw4w9WgXcQ', title: 'Evidências – Ao Vivo', start: 0, end: 20 },
+  });
+  const submit = (id, videoId, title, headers) => app.escolher(post('/api/musicas/escolher',
+    { id, choice: 'youtube', videoId, start: 15, end: 45, title }, headers));
+
+  for (const r of [
+    await submit('a02', 'dQw4w9WgXcQ', 'Outro título'),
+    await submit('a02', 'aaaaaaaaaaa', '  EVIDENCIAS ao-vivo '),
+    await app.audio(put('/api/musicas/audio?id=a02&name=Evidencias%20ao%20vivo', makeMp3(3))),
+  ]) {
+    assert.equal(r.status, 409);
+    assert.deepEqual(await r.json(), { error: 'musica_duplicada' });
+  }
+  assert.equal(stores.audio.files.size, 0);
+  assert.equal((await submit('a01', 'dQw4w9WgXcQ', 'Ainda a mesma', { 'x-edit-token': token })).status, 200);
+  assert.equal((await submit('a02', 'aaaaaaaaaaa', 'Evidências – Ao Vivo')).status, 200);
+  assert.ok((await blobs.get('turma/v1')).a01);
+});
+
+test('envios simultâneos da mesma música têm um único vencedor', async () => {
+  const { app } = setup();
+  const send = (id) => app.escolher(post('/api/musicas/escolher',
+    { id, choice: 'youtube', videoId: 'dQw4w9WgXcQ', start: 0, end: 30 }));
+  const results = await Promise.all([send('a03'), send('a04')]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  for (const id of ['a01', 'a02']) {
+    assert.equal((await app.escolher(post('/api/musicas/escolher', { id, choice: 'livre' }))).status, 200);
+  }
+  const list = await (await app.alunos(get('/api/musicas/alunos'))).json();
+  assert.equal(list.alunos.filter((a) => a.choice === 'youtube').length, 1);
+});
+
+test('bloqueia o mesmo MP3 reenviado com outro título', async () => {
+  const { app, stores } = setup();
+  const mp3 = makeMp3(3);
+  assert.equal((await app.audio(put('/api/musicas/audio?id=a03&name=musica', mp3))).status, 200);
+  const response = await app.audio(put('/api/musicas/audio?id=a04&name=outro', mp3));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { error: 'musica_duplicada' });
+  assert.equal(stores.audio.files.size, 1);
+});
+
+test('falha no armazenamento mantém os nomes e indica que os status estão indisponíveis', async () => {
+  const { app } = setup({ app: { stores: { records: { async read() { throw new Error('Token expired'); } } } } });
+  const r = await app.alunos(get('/api/musicas/alunos'));
+  const d = await r.json();
+  assert.equal(r.status, 503);
+  assert.equal(d.error, 'indisponivel');
+  assert.equal(d.alunos.length, 28);
+  assert.ok(d.alunos.every((a) => !Object.hasOwn(a, 'choice')));
 });

@@ -5,15 +5,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../netlify/functions/_musicas/core.mjs';
+import { memoryMusicStores } from './memory-musicas.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.argv[2] || 8889);
 const toml = fs.readFileSync(path.join(root, 'netlify.toml'), 'utf8');
 const CSP = (toml.match(/for = "\/musicas\/\*"[\s\S]*?Content-Security-Policy = "([^"]+)"/) || [])[1];
-const mem = () => { const m = new Map(); return { m,
-  async getJSON(k) { return m.has(k) ? structuredClone(m.get(k)) : null; }, async setJSON(k, v) { m.set(k, structuredClone(v)); },
-  async getStream(k) { return m.has(k) ? new Response(m.get(k)).body : null; }, async setBinary(k, b) { m.set(k, b); }, async delete(k) { m.delete(k); } }; };
-const stores = { records: mem(), audio: mem() };
+const { stores } = memoryMusicStores();
 const fetchFn = async (url) => {
   const u = String(url);
   if (u.includes('/oembed')) return new Response(JSON.stringify({ title: 'Evidências (Ao Vivo)', author_name: 'Canal Oficial' }));
@@ -37,7 +35,11 @@ http.createServer(async (req, res) => {
       const headers = {}; r.headers.forEach((v, k) => { headers[k] = v; });
       res.writeHead(r.status, headers); return res.end(Buffer.from(await r.arrayBuffer()));
     }
-    if (url.pathname === '/__state') { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ records: Object.fromEntries([...stores.records.m].map(([k, v]) => [k, { ...v, tokenHash: undefined }])) })); }
+    if (url.pathname === '/__state') {
+      const { data } = await stores.records.read();
+      res.setHeader('content-type', 'application/json');
+      return res.end(JSON.stringify({ records: Object.fromEntries(Object.entries(data).map(([id, v]) => ['s/' + id, { ...v, tokenHash: undefined }])) }));
+    }
     let p = url.pathname; if (p === '/musicas') p = '/musicas/index.html'; else if (p === '/musicas/admin') p = '/musicas/admin.html';
     const file = path.join(root, path.normalize(p));
     if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('404'); }

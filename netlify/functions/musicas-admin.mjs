@@ -1,5 +1,5 @@
-import { getApp } from './_musicas/runtime.mjs';
+import { handle } from './_musicas/runtime.mjs';
 
-export default async (req) => getApp().admin(req);
+export default handle('admin');
 
 export const config = { path: '/api/musicas/admin' };

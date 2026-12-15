@@ -27,10 +27,23 @@
     } catch (e) { return null; }
   }
   function api(path, opts, token) {
-    opts = opts || {}; opts.headers = Object.assign({}, opts.headers || {}); if (token) opts.headers['x-edit-token'] = token;
-    return fetch(path, opts).then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { d._status = r.status; d._ok = r.ok; return d; }); });
+    opts = opts || {};
+    opts.headers = Object.assign({}, opts.headers || {});
+    if (token) opts.headers['x-edit-token'] = token;
+    var controller = new AbortController();
+    var timeout = setTimeout(function () { controller.abort(); }, opts.method ? 45000 : 15000);
+    opts.signal = controller.signal;
+    return fetch(path, opts).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (d) {
+        return Object.assign({}, d, { _status: r.status, _ok: r.ok && !!d });
+      });
+    }).catch(function () { return { _ok: false, error: 'conexao' }; })
+      .finally(function () { clearTimeout(timeout); });
   }
   var ERR = {
+    musica_duplicada: 'Essa música já está sendo usada por um aluno. Escolha outra.',
+    indisponivel: 'O serviço está temporariamente indisponível. Tente de novo em instantes.',
+    conexao: 'Conexão interrompida. Verifique a internet e tente de novo.',
     so_youtube: 'Só aceitamos links do YouTube (youtube.com ou youtu.be). Cole o link da música no YouTube.',
     video_indisponivel: 'Esse vídeo não pode ser usado (privado, removido ou bloqueado). Escolha outro.',
     trecho_longo: 'O trecho pode ter no máximo 40 segundos.', trecho: 'Trecho inválido. Ajuste o início e a duração.',
@@ -92,19 +105,32 @@
 
   // ───── estado e telas ─────
   var students = [], cur = null, token = '';
-  var qs = new URLSearchParams(location.search);
+  var listAvailable = false, listRequest = 0;
+
+  function retryMessage(message, retry) {
+    return h('div', { class: 'info' }, h('p', { text: message }),
+      h('button', { class: 'pill', type: 'button', text: 'Tentar de novo', onclick: retry }));
+  }
 
   function chip(c) {
     if (c === 'livre') return h('span', { class: 'chip free', text: 'Qualquer música' });
     if (c === 'youtube') return h('span', { class: 'chip ok', text: '✓ YouTube' });
     if (c === 'arquivo') return h('span', { class: 'chip ok', text: '✓ Arquivo' });
-    return h('span', { class: 'chip', text: 'Pendente' });
+    return h('span', { class: 'chip', text: c === null ? 'Pendente' : 'Status indisponível' });
   }
 
   function showList() {
+    var oldSearch = $('input[aria-label="Procurar nome"]', root);
+    var query = oldSearch ? oldSearch.value : '';
+    var focused = oldSearch === document.activeElement;
     cur = null; history.replaceState(null, '', '/musicas'); root.textContent = '';
+    if (!listAvailable) {
+      root.appendChild(retryMessage(students.length ? 'A lista está visível. Os status podem estar desatualizados.' : 'Não consegui carregar os nomes da turma.', loadList));
+    }
+    if (!students.length) return;
     var done = students.filter(function (s) { return s.choice; }).length;
     var f = h('input', { class: 'search', type: 'search', placeholder: 'Procurar seu nome…', 'aria-label': 'Procurar nome', autocomplete: 'off' });
+    f.value = query;
     var list = h('div', { class: 'list' });
     function draw() {
       var q = f.value.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); list.textContent = '';
@@ -115,20 +141,28 @@
       if (!list.firstChild) list.appendChild(h('div', { class: 'msg', text: 'Nenhum nome encontrado.' }));
     }
     f.addEventListener('input', draw); draw();
-    root.appendChild(h('div', { class: 'info' }, h('b', { text: done + ' de ' + students.length }), ' já escolheram. Toque no seu nome; se não tiver preferência, é só marcar "qualquer música".'));
+    if (listAvailable) root.appendChild(h('div', { class: 'info' }, h('b', { text: done + ' de ' + students.length }), ' já escolheram. Toque no seu nome; se não tiver preferência, é só marcar "qualquer música".'));
     root.appendChild(f); root.appendChild(list);
+    if (focused) f.focus();
   }
 
   function openStudent(id) {
+    ++listRequest;
     root.textContent = ''; root.appendChild(h('div', { class: 'msg', text: 'Carregando…' }));
     var hashT = new URLSearchParams(location.hash.slice(1)).get('t');
     token = hashT || ls('musicas:tok:' + id) || '';
     api('/api/musicas/aluno?id=' + encodeURIComponent(id), {}, token).then(function (d) {
-      if (!d._ok) { toast('Aluno não encontrado.'); return showList(); }
+      if (d._status === 404) { toast('Aluno não encontrado.'); return loadList(); }
+      if (!d._ok) {
+        root.textContent = '';
+        root.appendChild(h('button', { class: 'pill', type: 'button', text: '← Todos os nomes', onclick: loadList }));
+        root.appendChild(retryMessage('Não consegui abrir a escolha. Verifique a conexão e tente de novo.', function () { openStudent(id); }));
+        return;
+      }
       cur = d; if (hashT) ls('musicas:tok:' + id, hashT);
       history.replaceState(null, '', '/musicas?a=' + encodeURIComponent(id) + (token ? '#t=' + encodeURIComponent(token) : ''));
       showStudent();
-    }).catch(function () { root.textContent = ''; root.appendChild(h('div', { class: 'msg', text: 'Sem conexão. Tente de novo.' })); });
+    });
   }
 
   var activePlayer = null;
@@ -149,7 +183,27 @@
     defs.forEach(function (x, i) { tabs.appendChild(h('button', { type: 'button', role: 'tab', text: x[0], onclick: function () { sel(i); } })); });
     root.appendChild(tabs); root.appendChild(body); sel(0);
   }
-  function loadList() { api('/api/musicas/alunos').then(function (d) { students = d.alunos || students; showList(); }); }
+  function loadList() {
+    var request = ++listRequest;
+    if (students.length) showList();
+    else {
+      root.textContent = '';
+      root.appendChild(h('div', { class: 'msg', text: 'Carregando…' }));
+    }
+    function refresh(attempt) {
+      if (request !== listRequest) return;
+      api('/api/musicas/alunos').then(function (d) {
+        if (request !== listRequest) return;
+        listAvailable = d._ok && Array.isArray(d.alunos) && d.alunos.length > 0;
+        if (listAvailable || (!students.length && Array.isArray(d.alunos))) students = d.alunos;
+        showList();
+        if (!listAvailable && attempt < 2) {
+          setTimeout(function () { refresh(attempt + 1); }, 1500 * (attempt + 1));
+        }
+      });
+    }
+    refresh(0);
+  }
 
   function currentCard(d) {
     var r = d.record, c = h('div', { class: 'status ok' });
@@ -168,15 +222,25 @@
     return c;
   }
 
-  function saved(d) {
-    if (d.token) { token = d.token; ls('musicas:tok:' + cur.id, d.token); }
-    toast('Música salva! ✓'); openStudent(cur.id);
+  function saved(d, target) {
+    if (d.token) ls('musicas:tok:' + target.id, d.token);
+    var student = students.find(function (s) { return s.id === target.id; });
+    if (student) student.choice = d.choice;
+    toast('Música salva! ✓');
+    if (cur !== target) return;
+    if (d.token) token = d.token;
+    cur.enviado = true;
+    cur.editable = true;
+    cur.record = d;
+    history.replaceState(null, '', '/musicas?a=' + encodeURIComponent(cur.id) + (token ? '#t=' + encodeURIComponent(token) : ''));
+    showStudent();
   }
 
   function tabLivre() {
     var p = h('div', { class: 'panel' }, h('h3', { text: 'Pode ser qualquer música' }), h('p', { class: 'hint', text: 'Sem preferência? Os organizadores escolhem uma música para o seu momento.' }));
     var b = h('button', { class: 'btn', type: 'button', text: 'Confirmar: qualquer música', onclick: function () {
-      b.disabled = true; api('/api/musicas/escolher', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: cur.id, choice: 'livre' }) }, token).then(function (d) { if (d._ok) saved(d); else { toast(errText(d)); b.disabled = false; } });
+      var target = cur;
+      b.disabled = true; api('/api/musicas/escolher', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: target.id, choice: 'livre' }) }, token).then(function (d) { if (d._ok) saved(d, target); else { toast(errText(d)); b.disabled = false; } });
     } });
     p.appendChild(b); return p;
   }
@@ -188,10 +252,11 @@
     var player = null, trim = null, info = { title: fallbackTitle || '', channel: '' };
     var media = { seek: function (t) { player.seekTo(t, true); }, play: function () { player.playVideo(); }, pause: function () { try { player.pauseVideo(); } catch (e) { /* */ } }, time: function () { return player.getCurrentTime(); } };
     trim = trimUI({ duration: 0, media: media, saveLabel: 'Salvar esta música', onSave: function (st, btn) {
+      var target = cur;
       btn.disabled = true; btn.textContent = 'Salvando…';
       try { var vd = player.getVideoData(); info.title = vd.title || info.title; info.channel = vd.author || ''; } catch (e) { /* */ }
-      api('/api/musicas/escolher', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: cur.id, choice: 'youtube', videoId: videoId, start: Math.round(st.start), end: Math.round(st.start + st.len), title: info.title, channel: info.channel }) }, token)
-        .then(function (d) { if (d._ok) saved(d); else { toast(errText(d)); btn.disabled = false; btn.textContent = 'Salvar esta música'; } });
+      api('/api/musicas/escolher', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: target.id, choice: 'youtube', videoId: videoId, start: Math.round(st.start), end: Math.round(st.start + st.len), title: info.title, channel: info.channel }) }, token)
+        .then(function (d) { if (d._ok) saved(d, target); else { toast(errText(d)); btn.disabled = false; btn.textContent = 'Salvar esta música'; } });
     } });
     wrap.appendChild(h('div', { class: 'panel' }, pbox, msg, trim.el));
     loadYT().then(function () {
@@ -283,6 +348,7 @@
   }
 
   function upload(f, st, btn, bar) {
+    var target = cur, editToken = token;
     var label = btn.textContent; btn.disabled = true; btn.textContent = 'Processando…';
     var fill = bar.firstChild, setP = function (x) { fill.style.width = Math.round(x * 100) + '%'; };
     var AC = window.AudioContext || window.webkitAudioContext, ctx = new AC({ sampleRate: 44100 });
@@ -292,16 +358,13 @@
       return encodeMp3(buf, st.start, Math.min(st.len, MAX), function (x) { setP(x * 0.8); });
     }).then(function (blob) {
       btn.textContent = 'Enviando…'; setP(0.85);
-      return fetch('/api/musicas/audio?id=' + encodeURIComponent(cur.id) + '&name=' + encodeURIComponent(f.name.replace(/\.[^.]+$/, '').slice(0, 80)), { method: 'PUT', headers: Object.assign({ 'content-type': 'audio/mpeg' }, token ? { 'x-edit-token': token } : {}), body: blob })
-        .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { d._ok = r.ok; return d; }); });
+      return api('/api/musicas/audio?id=' + encodeURIComponent(target.id) + '&name=' + encodeURIComponent(f.name.replace(/\.[^.]+$/, '').slice(0, 80)), { method: 'PUT', headers: { 'content-type': 'audio/mpeg' }, body: blob }, editToken);
     }).then(function (d) {
-      setP(1); if (d._ok) saved(d); else { toast(errText(d)); btn.disabled = false; btn.textContent = label; }
+      setP(1); if (d._ok) saved(d, target); else { toast(errText(d)); btn.disabled = false; btn.textContent = label; }
     }).catch(function () { toast('Não consegui processar esse arquivo. Tente um MP3 ou M4A.'); btn.disabled = false; btn.textContent = label; });
   }
 
-  // início
-  api('/api/musicas/alunos').then(function (d) {
-    students = d.alunos || [];
-    var a = qs.get('a'); if (a && students.some(function (s) { return s.id === a; })) openStudent(a); else showList();
-  }).catch(function () { root.textContent = ''; root.appendChild(h('div', { class: 'msg', text: 'Não consegui carregar a lista. Atualize a página.' })); });
+  var initialStudent = new URLSearchParams(location.search).get('a');
+  if (initialStudent) openStudent(initialStudent);
+  else loadList();
 })();

@@ -1,5 +1,5 @@
-import { getApp } from './_musicas/runtime.mjs';
+import { handle } from './_musicas/runtime.mjs';
 
-export default async (req) => getApp().buscar(req);
+export default handle('buscar');
 
 export const config = { path: '/api/musicas/buscar' };
