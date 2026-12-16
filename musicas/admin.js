@@ -35,11 +35,37 @@
 
   function download(blob, name) { var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
   var fileName = function (n) { return n.replace(/[\\/:*?"<>|]/g, '') + '.mp3'; };
-  function audioBlob(id) { return fetch('/api/musicas/audio?id=' + id, { headers: H() }).then(function (r) { if (!r.ok) throw new Error('x'); return r.blob(); }); }
-  var urlCache = {};
-  function audioUrl(id) { // baixa uma vez e reaproveita (o áudio exige a chave, então não dá para usar <audio src> direto)
-    if (!urlCache[id]) urlCache[id] = audioBlob(id).then(function (b) { return URL.createObjectURL(b); }).catch(function (e) { delete urlCache[id]; throw e; });
-    return urlCache[id];
+  function audioBlob(id) {
+    return fetch('/api/musicas/audio?id=' + encodeURIComponent(id), { headers: H() }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.arrayBuffer();
+    }).then(function (bytes) {
+      if (!bytes.byteLength) throw new Error('Arquivo vazio');
+      return new Blob([bytes], { type: 'audio/mpeg' });
+    });
+  }
+
+  var urlCache = new Map();
+  function prepareAudio(a) {
+    if (urlCache.has(a.id)) return urlCache.get(a.id);
+    var entry = {};
+    urlCache.set(a.id, entry);
+    entry.ready = audioBlob(a.id).then(function (blob) {
+      entry.url = URL.createObjectURL(blob);
+      if (urlCache.get(a.id) !== entry) URL.revokeObjectURL(entry.url);
+      return entry.url;
+    }).catch(function (error) {
+      if (urlCache.get(a.id) === entry) urlCache.delete(a.id);
+      throw error;
+    });
+    return entry;
+  }
+
+  function playAudio() {
+    ui.au.play().catch(function () {
+      ui.pp.textContent = '▶';
+      ui.sub.textContent += ' · Toque no play do áudio.';
+    });
   }
 
   var ytReady = null;
@@ -59,52 +85,65 @@
   function setNow(text, extra) { ui.now.textContent = text; ui.sub.textContent = extra || ''; }
   function stopAll() {
     try { ui.au.pause(); } catch (e) { /* */ }
-    try { if (player && player.pauseVideo) player.pauseVideo(); } catch (e) { /* */ }
+    if (player) {
+      try { player.destroy(); } catch (e) { /* */ }
+      player = null;
+    }
   }
   function next() { if (cur + 1 < Q.length) playItem(cur + 1, auto); else { auto = false; setNow('Fim da lista ✓', 'Todas as músicas foram tocadas.'); ui.pp.textContent = '▶'; } }
   function prev() { if (cur > 0) playItem(cur - 1, auto); }
 
   function playItem(i, autoAdvance) {
     if (i < 0 || i >= Q.length) return;
-    stopAll(); cur = i; auto = !!autoAdvance; var my = ++token, a = Q[i], r = a.record;
+    ++token; stopAll(); ui.au.removeAttribute('src'); ui.au.load(); cur = i; auto = !!autoAdvance; var my = ++token, a = Q[i], r = a.record;
     var head = (i + 1) + ' de ' + Q.length + ' · ' + a.name;
     ui.panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     ui.pp.textContent = '⏸';
     if (r.choice === 'arquivo') {
       ui.ytwrap.hidden = true; ui.au.hidden = false;
       setNow(head, 'Arquivo MP3 · ' + r.audio.seconds + ' s · carregando…');
-      audioUrl(a.id).then(function (u) {
+      var entry = prepareAudio(a);
+      function startAudio(url) {
         if (my !== token) return;
-        ui.au.src = u; ui.au.currentTime = 0;
-        var p = ui.au.play(); if (p && p.catch) p.catch(function () { ui.pp.textContent = '▶'; toast('Toque em ▶ para começar (o navegador bloqueou o início automático).'); });
+        ui.au.src = url;
+        ui.au.load();
         setNow(head, 'Arquivo MP3 · ' + r.audio.seconds + ' s');
-        if (Q[i + 1] && Q[i + 1].record.choice === 'arquivo') audioUrl(Q[i + 1].id).catch(function () { /* pré-carrega */ });
-      }).catch(function () { if (my !== token) return; setNow(head, 'Não consegui carregar este áudio.'); if (auto) setTimeout(function () { if (my === token) next(); }, 1500); });
+        playAudio();
+        if (Q[i + 1] && Q[i + 1].record.choice === 'arquivo') prepareAudio(Q[i + 1]).ready.catch(function () {});
+      }
+      if (entry.url) startAudio(entry.url);
+      else entry.ready.then(startAudio).catch(function () {
+        if (my !== token) return;
+        ui.pp.textContent = '▶';
+        setNow(head, 'Falha ao carregar o MP3. Toque em ▶ para tentar novamente.');
+      });
     } else {
       var y = r.youtube; ui.au.hidden = true; ui.ytwrap.hidden = false;
       setNow(head, 'YouTube · ' + y.title + ' · trecho ' + fmt(y.start) + ' → ' + fmt(y.end));
       loadYT().then(function () {
         if (my !== token) return;
-        var go = function () { player.loadVideoById({ videoId: y.videoId, startSeconds: y.start, endSeconds: y.end }); };
-        if (player) return go();
-        player = new YT.Player('ytadm', { videoId: y.videoId, playerVars: { playsinline: 1, rel: 0, modestbranding: 1, autoplay: 1, start: y.start, end: y.end, origin: location.origin }, events: {
-          onReady: function () { go(); },
-          onStateChange: function (e) { if (e.data === 0 && auto) next(); else if (e.data === 0) ui.pp.textContent = '▶'; },
-          onError: function () { setNow(ui.now.textContent, 'Este vídeo não toca aqui (bloqueado para incorporar). Use "Abrir no YouTube".'); if (auto) setTimeout(next, 2500); }
+        ui.ytwrap.replaceChildren(h('div', { id: 'ytadm' }));
+        player = new YT.Player('ytadm', { videoId: y.videoId, playerVars: { playsinline: 1, rel: 0, autoplay: 1, start: y.start, end: y.end, origin: location.origin }, events: {
+          onReady: function (e) { if (my === token) e.target.loadVideoById({ videoId: y.videoId, startSeconds: y.start, endSeconds: y.end }); },
+          onStateChange: function (e) { if (my === token && e.data === 0) { if (auto) next(); else ui.pp.textContent = '▶'; } },
+          onAutoplayBlocked: function () { if (my === token) ui.pp.textContent = '▶'; },
+          onError: function () { if (my === token) { ui.pp.textContent = '▶'; setNow(head, 'O YouTube recusou a reprodução deste vídeo.'); } }
         } });
-      }).catch(function () { setNow(head, 'Não consegui carregar o player do YouTube (internet?).'); });
+      }).catch(function () { if (my === token) setNow(head, 'Não consegui carregar o player do YouTube.'); });
     }
   }
   function togglePlay() {
     if (cur < 0) return Q.length ? playItem(0, true) : toast('Ainda não há músicas escolhidas.');
     var r = Q[cur].record;
-    if (r.choice === 'arquivo') { if (ui.au.paused) { ui.au.play(); ui.pp.textContent = '⏸'; } else { ui.au.pause(); ui.pp.textContent = '▶'; } }
+    if (r.choice === 'arquivo') { if (!ui.au.getAttribute('src')) return playItem(cur, auto); if (ui.au.paused) { ui.pp.textContent = '⏸'; playAudio(); } else { ui.au.pause(); ui.pp.textContent = '▶'; } }
     else if (player && player.getPlayerState) { if (player.getPlayerState() === 1) { player.pauseVideo(); ui.pp.textContent = '▶'; } else { player.playVideo(); ui.pp.textContent = '⏸'; } }
   }
 
   function buildPanel() {
     ui.now = h('b', { text: 'Modo ensaio' }); ui.sub = h('div', { class: 'hint', style: 'margin:2px 0 8px', text: 'Toque ▶ numa linha, ou toque todas em sequência — cada uma só no trecho escolhido.' });
     ui.au = h('audio', { controls: '', style: 'width:100%;margin-bottom:8px', hidden: '' });
+    ui.au.addEventListener('play', function () { ui.pp.textContent = '⏸'; });
+    ui.au.addEventListener('pause', function () { ui.pp.textContent = '▶'; });
     ui.au.addEventListener('ended', function () { if (auto) next(); else ui.pp.textContent = '▶'; });
     ui.ytwrap = h('div', { class: 'player', style: 'max-width:360px;min-height:200px;margin-bottom:8px', hidden: '' }, h('div', { id: 'ytadm' }));
     ui.pp = h('button', { class: 'btn', type: 'button', text: '▶', 'aria-label': 'Tocar ou pausar', onclick: togglePlay });
@@ -115,13 +154,20 @@
   }
 
   function render(list) {
-    stopAll(); root.textContent = ''; Q = list.filter(function (a) { return a.record && (a.record.choice === 'arquivo' || a.record.choice === 'youtube'); }); cur = -1; auto = false; token++;
+    ++token;
+    stopAll();
+    urlCache.forEach(function (entry) { if (entry.url) URL.revokeObjectURL(entry.url); });
+    urlCache.clear();
+    root.textContent = ''; Q = list.filter(function (a) { return a.record && (a.record.choice === 'arquivo' || a.record.choice === 'youtube'); }); cur = -1; auto = false; token++;
     var c = { yt: 0, ar: 0, li: 0, pe: 0 };
     list.forEach(function (a) { var r = a.record; if (!r) c.pe++; else if (r.choice === 'youtube') c.yt++; else if (r.choice === 'arquivo') c.ar++; else c.li++; });
     var cbox = h('div', { class: 'counts' });
     [['YouTube', c.yt], ['Arquivo', c.ar], ['Qualquer', c.li], ['Pendentes', c.pe]].forEach(function (x) { cbox.appendChild(h('div', null, h('b', { text: String(x[1]) }), h('span', { text: x[0] }))); });
     root.appendChild(cbox);
     root.appendChild(buildPanel());
+    Q.filter(function (a) { return a.record.choice === 'arquivo'; }).slice(0, 3).forEach(function (a) {
+      prepareAudio(a).ready.catch(function () {});
+    });
 
     root.appendChild(h('div', { class: 'acts', style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px' },
       h('button', { class: 'btn small', type: 'button', text: '⬇ Baixar todos os MP3 (ZIP)', onclick: function (e) { zipAll(list, e.target); } }),
@@ -147,7 +193,8 @@
       }
       if (r) acts.appendChild(h('div', { style: 'margin-top:6px' }, h('button', { class: 'clear', type: 'button', text: r.open ? 'Edição liberada' : 'Liberar edição', onclick: function () {
         if (r.open || !confirm('Liberar ' + a.name + ' para escolher/alterar de novo?')) return;
-        fetch('/api/musicas/admin', { method: 'POST', headers: Object.assign({ 'content-type': 'application/json' }, H()), body: JSON.stringify({ id: a.id }) }).then(function () { toast('Edição liberada.'); load(); });
+        fetch('/api/musicas/admin', { method: 'POST', headers: Object.assign({ 'content-type': 'application/json' }, H()), body: JSON.stringify({ id: a.id }) }).then(function (response) { if (!response.ok) throw new Error(); toast('Edição liberada.'); load(); })
+          .catch(function () { toast('Falha ao liberar a edição.'); });
       } })));
       tb.appendChild(h('tr', null, nm, what, acts));
     });
