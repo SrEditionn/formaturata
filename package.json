@@ -1,7 +1,7 @@
 {
   "name": "formaturata",
   "private": true,
-  "description": "Site da formatura. As dependências abaixo são usadas só pelas funções da página /fotos.",
+  "description": "Site da formatura. Inclui as funções das páginas /fotos e /musicas.",
   "dependencies": {
     "@fontsource/plus-jakarta-sans": "^5.3.1",
     "@netlify/blobs": "^10.7.13",
@@ -13,5 +13,8 @@
   },
   "devDependencies": {
     "@breezystack/lamejs": "^1.2.7"
+  },
+  "optionalDependencies": {
+    "@ffmpeg-installer/linux-x64": "4.1.0"
   }
 }

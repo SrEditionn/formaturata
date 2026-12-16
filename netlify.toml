@@ -1,4 +1,5 @@
 [build]
+  command = "bash scripts/preparar-yt-dlp.sh"
   publish = "."
   functions = "netlify/functions"
 
@@ -107,3 +108,7 @@
 [functions.fotos-admin]
   external_node_modules = ["sharp"]
   included_files = ["node_modules/@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-800-normal.woff"]
+
+[functions.musicas-preparar-background]
+  external_node_modules = ["@ffmpeg-installer/linux-x64"]
+  included_files = ["node_modules/.musicas-bin/yt-dlp", "node_modules/@ffmpeg-installer/linux-x64/ffmpeg"]

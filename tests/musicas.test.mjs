@@ -212,3 +212,37 @@ test('falha no armazenamento mantém os nomes e indica que os status estão indi
   assert.equal(d.alunos.length, 28);
   assert.ok(d.alunos.every((a) => !Object.hasOwn(a, 'choice')));
 });
+
+test('gera e serve MP3 do YouTube após salvar, mantendo a escolha original', async () => {
+  const queued = [];
+  const mp3 = makeMp3(2);
+  const { app } = setup({ app: {
+    queueYoutube: async (id) => { queued.push(id); return true; },
+    renderYoutubeAudio: async (clip) => { assert.deepEqual([clip.start, clip.end], [15, 17]); return mp3; },
+  } });
+  const saved = await app.escolher(post('/api/musicas/escolher',
+    { id: 'a01', choice: 'youtube', videoId: 'dQw4w9WgXcQ', start: 15, end: 17 }));
+  assert.equal(saved.status, 200);
+  assert.deepEqual(queued, ['a01']);
+  const admin = { 'x-admin-key': 'chave-admin' };
+  assert.equal((await app.admin(post('/api/musicas/admin', { action: 'preparar' }, admin))).status, 202);
+  await app.preparar(post('/api/musicas/preparar', {}, admin));
+  const result = await (await app.admin(get('/api/musicas/admin', admin))).json();
+  assert.equal(result.alunos[0].record.choice, 'youtube');
+  assert.equal(result.alunos[0].record.youtube.start, 15);
+  assert.equal(result.alunos[0].record.audio.seconds, 2);
+  const served = await app.audio(get('/api/musicas/audio?id=a01', admin));
+  assert.equal(served.headers.get('content-type'), 'audio/mpeg');
+  assert.deepEqual(Buffer.from(await served.arrayBuffer()), mp3);
+  assert.equal((await app.audio(get('/api/musicas/audio?id=a01'))).status, 404);
+});
+
+test('recusa anexar um MP3 feito para um trecho que já mudou', async () => {
+  const { app } = setup();
+  const admin = { 'x-admin-key': 'chave-admin' };
+  await app.escolher(post('/api/musicas/escolher', { id: 'a01', choice: 'youtube', videoId: 'dQw4w9WgXcQ', start: 14, end: 17 }));
+  const rejected = await app.audio(put('/api/musicas/audio?id=a01&versao-youtube=dQw4w9WgXcQ:15:17', makeMp3(2), admin));
+  assert.equal(rejected.status, 409);
+  const accepted = await app.audio(put('/api/musicas/audio?id=a01&versao-youtube=dQw4w9WgXcQ:14:17', makeMp3(3), admin));
+  assert.equal(accepted.status, 200);
+});

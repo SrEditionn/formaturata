@@ -4,8 +4,25 @@ import { createRecords } from './records.mjs';
 
 const searchCache = new Map();
 
-export function handle(action) {
-  return async (req) => {
+export async function queueYoutube(siteUrl, adminKey, id) {
+  if (!adminKey) return false;
+  const url = new URL('/.netlify/functions/musicas-preparar-background', siteUrl || 'https://taterceiro.netlify.app');
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'content-type': 'application/json', 'x-admin-key': adminKey },
+      body: JSON.stringify({ id }),
+      signal: AbortSignal.timeout(6000),
+    });
+    return response.status === 202;
+  } catch {
+    return false;
+  }
+}
+
+export function handle(action, options = {}) {
+  return async (req, context) => {
     try {
       // Each invocation supplies a fresh Blobs token. Keep only the YouTube cache between requests.
       const records = getStore({ name: 'musicas-registros', consistency: 'strong' });
@@ -13,6 +30,8 @@ export function handle(action) {
       const app = createApp({
         env: process.env,
         searchCache,
+        queueYoutube: (id) => queueYoutube(context?.site?.url, process.env.MUSICAS_ADMIN_KEY, id),
+        ...options,
         stores: {
           records: createRecords(records),
           audio: {

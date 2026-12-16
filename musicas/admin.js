@@ -34,7 +34,13 @@
   }
 
   function download(blob, name) { var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
-  var fileName = function (n) { return n.replace(/[\\/:*?"<>|]/g, '') + '.mp3'; };
+  function fileName(student) {
+    var record = student.record;
+    var start = record.youtube ? record.youtube.start : 0;
+    var end = record.youtube ? record.youtube.end : Math.round(record.audio.seconds);
+    var range = fmt(start).replace(':', 'm') + 's-' + fmt(end).replace(':', 'm') + 's';
+    return student.name.replace(/[\\/:*?"<>|]/g, '') + ' - ' + range + '.mp3';
+  }
   function audioBlob(id) {
     return fetch('/api/musicas/audio?id=' + encodeURIComponent(id), { headers: H() }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -99,7 +105,7 @@
     var head = (i + 1) + ' de ' + Q.length + ' · ' + a.name;
     ui.panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
     ui.pp.textContent = '⏸';
-    if (r.choice === 'arquivo') {
+    if (r.audio) {
       ui.ytwrap.hidden = true; ui.au.hidden = false;
       setNow(head, 'Arquivo MP3 · ' + r.audio.seconds + ' s · carregando…');
       var entry = prepareAudio(a);
@@ -109,7 +115,7 @@
         ui.au.load();
         setNow(head, 'Arquivo MP3 · ' + r.audio.seconds + ' s');
         playAudio();
-        if (Q[i + 1] && Q[i + 1].record.choice === 'arquivo') prepareAudio(Q[i + 1]).ready.catch(function () {});
+        if (Q[i + 1] && Q[i + 1].record.audio) prepareAudio(Q[i + 1]).ready.catch(function () {});
       }
       if (entry.url) startAudio(entry.url);
       else entry.ready.then(startAudio).catch(function () {
@@ -135,7 +141,7 @@
   function togglePlay() {
     if (cur < 0) return Q.length ? playItem(0, true) : toast('Ainda não há músicas escolhidas.');
     var r = Q[cur].record;
-    if (r.choice === 'arquivo') { if (!ui.au.getAttribute('src')) return playItem(cur, auto); if (ui.au.paused) { ui.pp.textContent = '⏸'; playAudio(); } else { ui.au.pause(); ui.pp.textContent = '▶'; } }
+    if (r.audio) { if (!ui.au.getAttribute('src')) return playItem(cur, auto); if (ui.au.paused) { ui.pp.textContent = '⏸'; playAudio(); } else { ui.au.pause(); ui.pp.textContent = '▶'; } }
     else if (player && player.getPlayerState) { if (player.getPlayerState() === 1) { player.pauseVideo(); ui.pp.textContent = '▶'; } else { player.playVideo(); ui.pp.textContent = '⏸'; } }
   }
 
@@ -165,15 +171,18 @@
     [['YouTube', c.yt], ['Arquivo', c.ar], ['Qualquer', c.li], ['Pendentes', c.pe]].forEach(function (x) { cbox.appendChild(h('div', null, h('b', { text: String(x[1]) }), h('span', { text: x[0] }))); });
     root.appendChild(cbox);
     root.appendChild(buildPanel());
-    Q.filter(function (a) { return a.record.choice === 'arquivo'; }).slice(0, 3).forEach(function (a) {
+    Q.filter(function (a) { return a.record.audio; }).slice(0, 3).forEach(function (a) {
       prepareAudio(a).ready.catch(function () {});
     });
 
+    var pending = Q.filter(function (a) { return !a.record.audio; }).length;
+    var progress = h('p', { class: 'hint', role: 'status', text: (Q.length - pending) + '/' + Q.length + ' MP3 prontos' });
     root.appendChild(h('div', { class: 'acts', style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px' },
       h('button', { class: 'btn small', type: 'button', text: '⬇ Baixar todos os MP3 (ZIP)', onclick: function (e) { zipAll(list, e.target); } }),
+      pending ? h('button', { class: 'btn small ghost', type: 'button', text: 'Preparar MP3 pendentes', onclick: function (e) { prepareAll(e.target, progress); } }) : null,
       h('button', { class: 'btn small ghost', type: 'button', text: '⬇ Planilha (CSV)', onclick: function () { csv(list); } }),
       h('button', { class: 'btn small ghost', type: 'button', text: 'Atualizar', onclick: load })));
-    if (c.yt) root.appendChild(h('div', { class: 'hint', style: 'margin-bottom:10px', text: c.yt + ' escolha(s) vieram do YouTube: elas tocam no Modo ensaio, mas não viram arquivo MP3 aqui. O ZIP traz a planilha trechos-youtube.csv com link e minutagem de cada uma.' }));
+    root.appendChild(progress);
 
     var tb = h('tbody');
     list.forEach(function (a) {
@@ -182,14 +191,28 @@
       else if (r.choice === 'livre') what.appendChild(h('span', { class: 'chip free', text: 'Qualquer música' }));
       else if (r.choice === 'youtube') {
         var y = r.youtube; what.appendChild(h('div', null, h('b', { text: y.title }), h('div', { class: 'hint', style: 'margin:0', text: 'YouTube · ' + y.channel + ' · ' + fmt(y.start) + ' → ' + fmt(y.end) + ' (' + (y.end - y.start) + ' s)' })));
-        acts.appendChild(h('div', { class: 'acts', style: 'display:flex;gap:6px;flex-wrap:wrap' },
-          h('button', { class: 'btn small', type: 'button', text: '▶ Ouvir', onclick: function () { playItem(qi, false); } }),
-          h('a', { class: 'btn small ghost', href: 'https://www.youtube.com/watch?v=' + y.videoId + '&t=' + y.start + 's', target: '_blank', rel: 'noopener', text: 'Abrir no YouTube' })));
+        if (!r.audio && r.preparation) {
+          var state = r.preparation.state;
+          var detail = r.preparation.detail;
+          what.appendChild(h('div', { class: 'hint', text: state === 'falhou' ? 'Falha ao gerar o MP3' + (detail ? ' · ' + detail : '') :
+            state === 'processando' ? 'Gerando MP3…' : 'MP3 pendente' }));
+        }
       } else if (r.choice === 'arquivo') {
         what.appendChild(h('div', null, h('b', { text: r.audio.title || 'Arquivo enviado' }), h('div', { class: 'hint', style: 'margin:0', text: 'Arquivo · ' + r.audio.seconds + ' s · MP3 ' + r.audio.kbps + ' kbps' })));
+      }
+      if (qi >= 0) {
         acts.appendChild(h('div', { class: 'acts', style: 'display:flex;gap:6px;flex-wrap:wrap' },
           h('button', { class: 'btn small', type: 'button', text: '▶ Ouvir', onclick: function () { playItem(qi, false); } }),
-          h('button', { class: 'btn small ghost', type: 'button', text: '⬇ MP3', onclick: function () { audioBlob(a.id).then(function (b) { download(b, fileName(a.name)); }).catch(function () { toast('Não consegui baixar.'); }); } })));
+          r.audio ? h('button', { class: 'btn small ghost', type: 'button', text: '⬇ MP3', onclick: function () {
+            audioBlob(a.id).then(function (b) { download(b, fileName(a)); }).catch(function () { toast('Não consegui baixar.'); });
+          } }) : null));
+        if (r.youtube && !r.audio) {
+          var local = h('input', { type: 'file', accept: 'audio/mpeg,.mp3', hidden: '', onchange: function () {
+            if (local.files[0]) importClip(a, local.files[0]);
+          } });
+          acts.appendChild(local);
+          acts.appendChild(h('button', { class: 'clear', type: 'button', text: 'Anexar MP3 já cortado', onclick: function () { local.click(); } }));
+        }
       }
       if (r) acts.appendChild(h('div', { style: 'margin-top:6px' }, h('button', { class: 'clear', type: 'button', text: r.open ? 'Edição liberada' : 'Liberar edição', onclick: function () {
         if (r.open || !confirm('Liberar ' + a.name + ' para escolher/alterar de novo?')) return;
@@ -220,16 +243,71 @@
     download(new Blob([toCsv(rows)], { type: 'text/csv;charset=utf-8' }), 'musicas-formatura.csv');
   }
 
-  function zipAll(list, btn) {
-    var items = list.filter(function (a) { return a.record && a.record.choice === 'arquivo'; });
-    var yt = ytRows(list); if (!items.length && yt.length < 2) return toast('Ainda não há músicas escolhidas.');
-    var label = btn.textContent, done = 0; btn.disabled = true;
-    Promise.all(items.map(function (a) { return audioBlob(a.id).then(function (b) { return b.arrayBuffer(); }).then(function (ab) { btn.textContent = 'Baixando… ' + (++done) + '/' + items.length; return { name: fileName(a.name), data: new Uint8Array(ab) }; }); }))
-      .then(function (files) {
-        if (yt.length > 1) files.push({ name: 'trechos-youtube.csv', data: new TextEncoder().encode(toCsv(yt)) });
-        download(MiniZip.zip(files), 'musicas-formatura.zip');
-      })
-      .catch(function () { toast('Falha ao montar o ZIP.'); }).then(function () { btn.disabled = false; btn.textContent = label; });
+  function prepareAll(btn, progress) {
+    var label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Enviando…';
+    fetch('/api/musicas/admin', {
+      method: 'POST',
+      headers: Object.assign({ 'content-type': 'application/json' }, H()),
+      body: JSON.stringify({ action: 'preparar' })
+    }).then(function (r) {
+      if (r.status !== 202) throw new Error('Fila indisponível');
+      progress.textContent = 'Geração iniciada. Use Atualizar para conferir os MP3 prontos.';
+    }).catch(function () { toast('Não consegui iniciar a geração dos MP3.'); })
+      .finally(function () { btn.disabled = false; btn.textContent = label; });
+  }
+
+  function importClip(student, file) {
+    var y = student.record.youtube;
+    var version = [y.videoId, y.start, y.end].join(':');
+    fetch('/api/musicas/audio?id=' + encodeURIComponent(student.id) + '&versao-youtube=' + encodeURIComponent(version), {
+      method: 'PUT',
+      headers: Object.assign({ 'content-type': 'audio/mpeg' }, H()),
+      body: file
+    }).then(function (r) {
+      if (r.status === 422) throw new Error('A duração do MP3 precisa bater com o trecho escolhido.');
+      if (r.status === 409) throw new Error('A escolha mudou. Atualize a lista.');
+      if (!r.ok) throw new Error('Não consegui anexar o MP3.');
+      toast('MP3 anexado.');
+      load();
+    }).catch(function (e) { toast(e.message); });
+  }
+
+  async function zipAll(list, btn) {
+    var tracks = list.filter(function (a) { return a.record && (a.record.youtube || a.record.audio); });
+    var ready = tracks.filter(function (a) { return a.record.audio; });
+    var missing = tracks.length - ready.length;
+    if (!tracks.length) return toast('Ainda não há músicas escolhidas.');
+    if (!ready.length) return toast('Nenhum MP3 está pronto. Use Preparar MP3 pendentes.');
+    if (missing && !confirm(missing + ' trecho(s) ainda aguardam MP3. Baixar os ' + ready.length + ' arquivos disponíveis?')) return;
+    var label = btn.textContent;
+    var files = [], failures = [];
+    btn.disabled = true;
+    try {
+      for (var i = 0; i < ready.length; i++) {
+        var track = ready[i];
+        btn.textContent = 'Baixando… ' + (i + 1) + '/' + ready.length;
+        try {
+          var blob = await audioBlob(track.id);
+          files.push({ name: fileName(track), data: new Uint8Array(await blob.arrayBuffer()) });
+        } catch {
+          failures.push(track.name);
+        }
+      }
+      if (!files.length) return toast('Nenhum arquivo pôde ser baixado. Tente de novo.');
+      if (missing) files.push({ name: 'trechos-pendentes.csv', data: new TextEncoder().encode(toCsv(ytRows(tracks.filter(function (a) { return !a.record.audio; })))) });
+      if (failures.length) {
+        files.push({ name: 'falhas-no-download.txt', data: new TextEncoder().encode(failures.join('\r\n')) });
+        toast(failures.length + ' arquivo(s) falharam. Confira a lista dentro do ZIP.');
+      }
+      download(MiniZip.zip(files), missing || failures.length ? 'musicas-formatura-parcial.zip' : 'musicas-formatura.zip');
+    } catch {
+      toast('Não consegui montar o ZIP.');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = label;
+    }
   }
 
   if (key) load(); else login('');
