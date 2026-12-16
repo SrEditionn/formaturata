@@ -24,61 +24,126 @@
     fetch('/api/musicas/admin', { headers: H() }).then(function (r) {
       if (r.status === 503) return login('A chave ainda não foi configurada no Netlify (MUSICAS_ADMIN_KEY).');
       if (r.status === 401) return login(key ? 'Chave incorreta.' : '');
-      return r.json().then(function (d) { try { sessionStorage.setItem('musicas:admin', key); } catch (e) { /* */ } render(d.alunos); });
-    }).catch(function () { login('Sem conexão.'); });
+      return r.text().then(function (txt) {
+        var d = null; try { d = JSON.parse(txt); } catch (e) { /* não é JSON */ }
+        if (!r.ok || !d || !d.alunos) return login('Erro do servidor (código ' + r.status + '). Veja os logs da função musicas-admin no Netlify.');
+        try { sessionStorage.setItem('musicas:admin', key); } catch (e) { /* */ }
+        render(d.alunos);
+      });
+    }).catch(function () { login('Sem conexão com o servidor.'); });
   }
 
   function download(blob, name) { var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
   var fileName = function (n) { return n.replace(/[\\/:*?"<>|]/g, '') + '.mp3'; };
   function audioBlob(id) { return fetch('/api/musicas/audio?id=' + id, { headers: H() }).then(function (r) { if (!r.ok) throw new Error('x'); return r.blob(); }); }
+  var urlCache = {};
+  function audioUrl(id) { // baixa uma vez e reaproveita (o áudio exige a chave, então não dá para usar <audio src> direto)
+    if (!urlCache[id]) urlCache[id] = audioBlob(id).then(function (b) { return URL.createObjectURL(b); }).catch(function (e) { delete urlCache[id]; throw e; });
+    return urlCache[id];
+  }
 
-  var ytReady = null, openPlayer = null;
+  var ytReady = null;
   function loadYT() {
     if (ytReady) return ytReady;
-    ytReady = new Promise(function (res, rej) { if (window.YT && window.YT.Player) return res(); window.onYouTubeIframeAPIReady = res; var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = rej; document.head.appendChild(s); });
+    ytReady = new Promise(function (res, rej) {
+      if (window.YT && window.YT.Player) return res();
+      var prev = window.onYouTubeIframeAPIReady; window.onYouTubeIframeAPIReady = function () { if (prev) prev(); res(); };
+      var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = function () { ytReady = null; rej(new Error('yt')); }; document.head.appendChild(s);
+    });
     return ytReady;
   }
-  function playCut(cell, y) {
-    if (openPlayer) { try { openPlayer.destroy(); } catch (e) { /* */ } openPlayer = null; }
-    document.querySelectorAll('.cutbox').forEach(function (n) { n.remove(); });
-    var box = h('div', { class: 'cutbox player', style: 'margin-top:8px;max-width:360px' }, h('div', { id: 'ytadm' })); cell.appendChild(box);
-    loadYT().then(function () {
-      var timer = null;
-      openPlayer = new YT.Player('ytadm', { videoId: y.videoId, playerVars: { playsinline: 1, rel: 0, start: y.start, autoplay: 1, origin: location.origin }, events: {
-        onReady: function (e) { e.target.seekTo(y.start, true); e.target.playVideo(); timer = setInterval(function () { if (e.target.getCurrentTime() >= y.end) { e.target.pauseVideo(); clearInterval(timer); } }, 150); }
-      } });
-    });
+
+  // ───── player único: toca o arquivo (MP3) ou o trecho do YouTube de cada aluno ─────
+  var Q = [], cur = -1, auto = false, player = null, token = 0, ui = {};
+
+  function setNow(text, extra) { ui.now.textContent = text; ui.sub.textContent = extra || ''; }
+  function stopAll() {
+    try { ui.au.pause(); } catch (e) { /* */ }
+    try { if (player && player.pauseVideo) player.pauseVideo(); } catch (e) { /* */ }
+  }
+  function next() { if (cur + 1 < Q.length) playItem(cur + 1, auto); else { auto = false; setNow('Fim da lista ✓', 'Todas as músicas foram tocadas.'); ui.pp.textContent = '▶'; } }
+  function prev() { if (cur > 0) playItem(cur - 1, auto); }
+
+  function playItem(i, autoAdvance) {
+    if (i < 0 || i >= Q.length) return;
+    stopAll(); cur = i; auto = !!autoAdvance; var my = ++token, a = Q[i], r = a.record;
+    var head = (i + 1) + ' de ' + Q.length + ' · ' + a.name;
+    ui.panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    ui.pp.textContent = '⏸';
+    if (r.choice === 'arquivo') {
+      ui.ytwrap.hidden = true; ui.au.hidden = false;
+      setNow(head, 'Arquivo MP3 · ' + r.audio.seconds + ' s · carregando…');
+      audioUrl(a.id).then(function (u) {
+        if (my !== token) return;
+        ui.au.src = u; ui.au.currentTime = 0;
+        var p = ui.au.play(); if (p && p.catch) p.catch(function () { ui.pp.textContent = '▶'; toast('Toque em ▶ para começar (o navegador bloqueou o início automático).'); });
+        setNow(head, 'Arquivo MP3 · ' + r.audio.seconds + ' s');
+        if (Q[i + 1] && Q[i + 1].record.choice === 'arquivo') audioUrl(Q[i + 1].id).catch(function () { /* pré-carrega */ });
+      }).catch(function () { if (my !== token) return; setNow(head, 'Não consegui carregar este áudio.'); if (auto) setTimeout(function () { if (my === token) next(); }, 1500); });
+    } else {
+      var y = r.youtube; ui.au.hidden = true; ui.ytwrap.hidden = false;
+      setNow(head, 'YouTube · ' + y.title + ' · trecho ' + fmt(y.start) + ' → ' + fmt(y.end));
+      loadYT().then(function () {
+        if (my !== token) return;
+        var go = function () { player.loadVideoById({ videoId: y.videoId, startSeconds: y.start, endSeconds: y.end }); };
+        if (player) return go();
+        player = new YT.Player('ytadm', { videoId: y.videoId, playerVars: { playsinline: 1, rel: 0, modestbranding: 1, autoplay: 1, start: y.start, end: y.end, origin: location.origin }, events: {
+          onReady: function () { go(); },
+          onStateChange: function (e) { if (e.data === 0 && auto) next(); else if (e.data === 0) ui.pp.textContent = '▶'; },
+          onError: function () { setNow(ui.now.textContent, 'Este vídeo não toca aqui (bloqueado para incorporar). Use "Abrir no YouTube".'); if (auto) setTimeout(next, 2500); }
+        } });
+      }).catch(function () { setNow(head, 'Não consegui carregar o player do YouTube (internet?).'); });
+    }
+  }
+  function togglePlay() {
+    if (cur < 0) return Q.length ? playItem(0, true) : toast('Ainda não há músicas escolhidas.');
+    var r = Q[cur].record;
+    if (r.choice === 'arquivo') { if (ui.au.paused) { ui.au.play(); ui.pp.textContent = '⏸'; } else { ui.au.pause(); ui.pp.textContent = '▶'; } }
+    else if (player && player.getPlayerState) { if (player.getPlayerState() === 1) { player.pauseVideo(); ui.pp.textContent = '▶'; } else { player.playVideo(); ui.pp.textContent = '⏸'; } }
+  }
+
+  function buildPanel() {
+    ui.now = h('b', { text: 'Modo ensaio' }); ui.sub = h('div', { class: 'hint', style: 'margin:2px 0 8px', text: 'Toque ▶ numa linha, ou toque todas em sequência — cada uma só no trecho escolhido.' });
+    ui.au = h('audio', { controls: '', style: 'width:100%;margin-bottom:8px', hidden: '' });
+    ui.au.addEventListener('ended', function () { if (auto) next(); else ui.pp.textContent = '▶'; });
+    ui.ytwrap = h('div', { class: 'player', style: 'max-width:360px;min-height:200px;margin-bottom:8px', hidden: '' }, h('div', { id: 'ytadm' }));
+    ui.pp = h('button', { class: 'btn', type: 'button', text: '▶', 'aria-label': 'Tocar ou pausar', onclick: togglePlay });
+    var all = h('button', { class: 'btn small', type: 'button', text: '▶ Tocar todas em sequência', onclick: function () { if (!Q.length) return toast('Ainda não há músicas escolhidas.'); playItem(0, true); } });
+    ui.panel = h('div', { class: 'panel', style: 'border-color:rgba(167,139,250,.5)' }, h('h3', { text: '🎧 Modo ensaio' }), ui.now, ui.sub, ui.au, ui.ytwrap,
+      h('div', { class: 'acts', style: 'display:flex;gap:8px;flex-wrap:wrap' }, h('button', { class: 'btn small ghost', type: 'button', text: '⏮', 'aria-label': 'Anterior', onclick: prev }), ui.pp, h('button', { class: 'btn small ghost', type: 'button', text: '⏭', 'aria-label': 'Próxima', onclick: function () { next(); } }), all));
+    return ui.panel;
   }
 
   function render(list) {
-    root.textContent = '';
+    stopAll(); root.textContent = ''; Q = list.filter(function (a) { return a.record && (a.record.choice === 'arquivo' || a.record.choice === 'youtube'); }); cur = -1; auto = false; token++;
     var c = { yt: 0, ar: 0, li: 0, pe: 0 };
     list.forEach(function (a) { var r = a.record; if (!r) c.pe++; else if (r.choice === 'youtube') c.yt++; else if (r.choice === 'arquivo') c.ar++; else c.li++; });
     var cbox = h('div', { class: 'counts' });
     [['YouTube', c.yt], ['Arquivo', c.ar], ['Qualquer', c.li], ['Pendentes', c.pe]].forEach(function (x) { cbox.appendChild(h('div', null, h('b', { text: String(x[1]) }), h('span', { text: x[0] }))); });
     root.appendChild(cbox);
+    root.appendChild(buildPanel());
 
-    var tools = h('div', { class: 'acts', style: 'margin-bottom:10px' },
-      h('button', { class: 'btn small', type: 'button', text: '⬇ Exportar planilha (CSV)', onclick: function () { csv(list); } }),
-      h('button', { class: 'btn small ghost', type: 'button', text: '⬇ Baixar todos os MP3 (ZIP)', onclick: function (e) { zipAll(list, e.target); } }),
-      h('button', { class: 'btn small ghost', type: 'button', text: 'Atualizar', onclick: load }));
-    root.appendChild(tools);
+    root.appendChild(h('div', { class: 'acts', style: 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px' },
+      h('button', { class: 'btn small', type: 'button', text: '⬇ Baixar todos os MP3 (ZIP)', onclick: function (e) { zipAll(list, e.target); } }),
+      h('button', { class: 'btn small ghost', type: 'button', text: '⬇ Planilha (CSV)', onclick: function () { csv(list); } }),
+      h('button', { class: 'btn small ghost', type: 'button', text: 'Atualizar', onclick: load })));
+    if (c.yt) root.appendChild(h('div', { class: 'hint', style: 'margin-bottom:10px', text: c.yt + ' escolha(s) vieram do YouTube: elas tocam no Modo ensaio, mas não viram arquivo MP3 aqui. O ZIP traz a planilha trechos-youtube.csv com link e minutagem de cada uma.' }));
 
     var tb = h('tbody');
     list.forEach(function (a) {
-      var r = a.record, what = h('td'), acts = h('td'), nm = h('td', { text: a.name, style: 'font-weight:700' });
+      var r = a.record, what = h('td'), acts = h('td'), nm = h('td', { text: a.name, style: 'font-weight:700' }), qi = Q.indexOf(a);
       if (!r) what.appendChild(h('span', { class: 'chip', text: 'Pendente' }));
       else if (r.choice === 'livre') what.appendChild(h('span', { class: 'chip free', text: 'Qualquer música' }));
       else if (r.choice === 'youtube') {
-        var y = r.youtube; what.appendChild(h('div', null, h('b', { text: y.title }), h('div', { class: 'hint', style: 'margin:0', text: y.channel + ' · ' + fmt(y.start) + ' → ' + fmt(y.end) + ' (' + (y.end - y.start) + ' s)' })));
-        acts.appendChild(h('div', { class: 'acts' },
-          h('button', { class: 'btn small', type: 'button', text: '▶ Ouvir trecho', onclick: function () { playCut(what, y); } }),
+        var y = r.youtube; what.appendChild(h('div', null, h('b', { text: y.title }), h('div', { class: 'hint', style: 'margin:0', text: 'YouTube · ' + y.channel + ' · ' + fmt(y.start) + ' → ' + fmt(y.end) + ' (' + (y.end - y.start) + ' s)' })));
+        acts.appendChild(h('div', { class: 'acts', style: 'display:flex;gap:6px;flex-wrap:wrap' },
+          h('button', { class: 'btn small', type: 'button', text: '▶ Ouvir', onclick: function () { playItem(qi, false); } }),
           h('a', { class: 'btn small ghost', href: 'https://www.youtube.com/watch?v=' + y.videoId + '&t=' + y.start + 's', target: '_blank', rel: 'noopener', text: 'Abrir no YouTube' })));
       } else if (r.choice === 'arquivo') {
-        what.appendChild(h('div', null, h('b', { text: r.audio.title || 'Arquivo enviado' }), h('div', { class: 'hint', style: 'margin:0', text: r.audio.seconds + ' s · MP3 ' + r.audio.kbps + ' kbps' })));
-        var au = h('audio', { controls: '', preload: 'none' }); what.appendChild(au);
-        au.addEventListener('play', function () { if (!au.src) { audioBlob(a.id).then(function (b) { au.src = URL.createObjectURL(b); au.play(); }).catch(function () { toast('Não consegui carregar o áudio.'); }); } }, { once: false });
-        acts.appendChild(h('div', { class: 'acts' }, h('button', { class: 'btn small', type: 'button', text: '⬇ Baixar MP3', onclick: function () { audioBlob(a.id).then(function (b) { download(b, fileName(a.name)); }).catch(function () { toast('Não consegui baixar.'); }); } })));
+        what.appendChild(h('div', null, h('b', { text: r.audio.title || 'Arquivo enviado' }), h('div', { class: 'hint', style: 'margin:0', text: 'Arquivo · ' + r.audio.seconds + ' s · MP3 ' + r.audio.kbps + ' kbps' })));
+        acts.appendChild(h('div', { class: 'acts', style: 'display:flex;gap:6px;flex-wrap:wrap' },
+          h('button', { class: 'btn small', type: 'button', text: '▶ Ouvir', onclick: function () { playItem(qi, false); } }),
+          h('button', { class: 'btn small ghost', type: 'button', text: '⬇ MP3', onclick: function () { audioBlob(a.id).then(function (b) { download(b, fileName(a.name)); }).catch(function () { toast('Não consegui baixar.'); }); } })));
       }
       if (r) acts.appendChild(h('div', { style: 'margin-top:6px' }, h('button', { class: 'clear', type: 'button', text: r.open ? 'Edição liberada' : 'Liberar edição', onclick: function () {
         if (r.open || !confirm('Liberar ' + a.name + ' para escolher/alterar de novo?')) return;
@@ -89,8 +154,14 @@
     root.appendChild(h('div', { class: 'adm-wrap' }, h('table', { class: 'adm' }, h('thead', null, h('tr', null, h('th', { text: 'Aluno' }), h('th', { text: 'Música' }), h('th', { text: 'Ações' }))), tb)));
   }
 
+  var q = function (s) { return '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"'; };
+  function ytRows(list) {
+    var rows = [['Aluno', 'Música', 'Canal', 'Link (já na minutagem)', 'Início', 'Fim', 'Duração (s)']];
+    list.forEach(function (a) { var y = a.record && a.record.choice === 'youtube' && a.record.youtube; if (y) rows.push([a.name, y.title, y.channel, 'https://www.youtube.com/watch?v=' + y.videoId + '&t=' + y.start + 's', fmt(y.start), fmt(y.end), y.end - y.start]); });
+    return rows;
+  }
+  var toCsv = function (rows) { return '﻿' + rows.map(function (r) { return r.map(q).join(';'); }).join('\r\n'); };
   function csv(list) {
-    var q = function (s) { return '"' + String(s == null ? '' : s).replace(/"/g, '""') + '"'; };
     var rows = [['Aluno', 'Escolha', 'Música', 'Canal', 'Link', 'Início', 'Fim']];
     list.forEach(function (a) {
       var r = a.record;
@@ -99,15 +170,18 @@
       else if (r.choice === 'youtube') rows.push([a.name, 'YouTube', r.youtube.title, r.youtube.channel, 'https://www.youtube.com/watch?v=' + r.youtube.videoId + '&t=' + r.youtube.start + 's', fmt(r.youtube.start), fmt(r.youtube.end)]);
       else rows.push([a.name, 'Arquivo MP3', r.audio.title, '', '', '0:00', fmt(r.audio.seconds)]);
     });
-    download(new Blob(['﻿' + rows.map(function (r) { return r.map(q).join(';'); }).join('\r\n')], { type: 'text/csv;charset=utf-8' }), 'musicas-formatura.csv');
+    download(new Blob([toCsv(rows)], { type: 'text/csv;charset=utf-8' }), 'musicas-formatura.csv');
   }
 
   function zipAll(list, btn) {
     var items = list.filter(function (a) { return a.record && a.record.choice === 'arquivo'; });
-    if (!items.length) return toast('Ainda não há arquivos MP3 enviados.');
+    var yt = ytRows(list); if (!items.length && yt.length < 2) return toast('Ainda não há músicas escolhidas.');
     var label = btn.textContent, done = 0; btn.disabled = true;
     Promise.all(items.map(function (a) { return audioBlob(a.id).then(function (b) { return b.arrayBuffer(); }).then(function (ab) { btn.textContent = 'Baixando… ' + (++done) + '/' + items.length; return { name: fileName(a.name), data: new Uint8Array(ab) }; }); }))
-      .then(function (files) { download(MiniZip.zip(files), 'musicas-formatura.zip'); })
+      .then(function (files) {
+        if (yt.length > 1) files.push({ name: 'trechos-youtube.csv', data: new TextEncoder().encode(toCsv(yt)) });
+        download(MiniZip.zip(files), 'musicas-formatura.zip');
+      })
       .catch(function () { toast('Falha ao montar o ZIP.'); }).then(function () { btn.disabled = false; btn.textContent = label; });
   }
 
