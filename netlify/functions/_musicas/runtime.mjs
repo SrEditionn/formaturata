@@ -4,15 +4,16 @@ import { createRecords } from './records.mjs';
 
 const searchCache = new Map();
 
-export async function queueYoutube(siteUrl, adminKey, id) {
+export async function queueYoutube(siteUrl, adminKey, id, onlyPending = false) {
   if (!adminKey) return false;
-  const url = new URL('/.netlify/functions/musicas-preparar-background', siteUrl || 'https://taterceiro.netlify.app');
   try {
+    const url = new URL('/.netlify/functions/musicas-preparar-background', siteUrl || 'https://taterceiro.netlify.app');
+    url.protocol = 'https:';
     const response = await fetch(url, {
       method: 'POST',
       redirect: 'error',
       headers: { 'content-type': 'application/json', 'x-admin-key': adminKey },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify({ id, onlyPending }),
       signal: AbortSignal.timeout(6000),
     });
     return response.status === 202;

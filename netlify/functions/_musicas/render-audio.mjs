@@ -53,6 +53,7 @@ export async function renderYoutubeAudio(clip) {
           'https://www.youtube.com/watch?v=' + clip.videoId,
         ], { cwd: directory, env: { PATH: process.env.PATH, LANG: 'C.UTF-8' }, timeout: 55000, maxBuffer: 65536 });
       } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'EACCES') throw new Error('Processador indisponível');
         if (/HTTP Error 403|sign in|bot/i.test(error.stderr || '')) throw new Error('Origem bloqueou o download');
         throw new Error('Falha ao obter o áudio de origem');
       }

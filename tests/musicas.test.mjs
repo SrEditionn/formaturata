@@ -227,6 +227,8 @@ test('gera e serve MP3 do YouTube após salvar, mantendo a escolha original', as
   const admin = { 'x-admin-key': 'chave-admin' };
   assert.equal((await app.admin(post('/api/musicas/admin', { action: 'preparar' }, admin))).status, 202);
   await app.preparar(post('/api/musicas/preparar', {}, admin));
+  assert.deepEqual(queued, ['a01', '', 'a01']);
+  await app.preparar(post('/api/musicas/preparar', { id: 'a01' }, admin));
   const result = await (await app.admin(get('/api/musicas/admin', admin))).json();
   assert.equal(result.alunos[0].record.choice, 'youtube');
   assert.equal(result.alunos[0].record.youtube.start, 15);

@@ -1,6 +1,7 @@
 // /musicas — cada aluno escolhe a música da formatura (trecho de até 40 s):
 //   "livre" · YouTube (id + início/fim, convertido para MP3) · MP3 enviado pelo aluno.
 import crypto from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { ALUNOS } from './alunos.mjs';
 import { mp3Info } from './mp3.mjs';
 
@@ -113,6 +114,8 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
           prontos: tracks.filter((r) => r.audio).length,
           preparando: tracks.filter((r) => r.preparation?.state === 'processando').length,
           falharam: tracks.filter((r) => r.preparation?.state === 'falhou').length,
+          bloqueadosNaOrigem: tracks.filter((r) => r.preparation?.detail === 'Origem bloqueou o download').length,
+          falhasAoObter: tracks.filter((r) => r.preparation?.detail === 'Falha ao obter o áudio de origem').length,
         },
       });
     } catch (error) {
@@ -263,12 +266,22 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
     if (!renderYoutubeAudio) return json(503, { error: 'config' });
     let body;
     try { body = await req.json(); } catch { return json(400, { error: 'json' }); }
+    if (body?.id) {
+      if (!find(body.id)) return json(404, { error: 'nao_encontrado' });
+      await prepareOne(body.id);
+      return json(200, { ok: true });
+    }
+    // Each track gets its own invocation and fresh storage credentials.
+    if (!queueYoutube) return json(503, { error: 'config' });
     const { data } = await records.read();
-    const pending = ALUNOS.filter(({ id }) => (!body?.id || body.id === id) &&
-      data[id]?.choice === 'youtube' && !data[id].audio);
-    // Three concurrent tracks keep the batch within Netlify's background time limit.
+    const pending = ALUNOS.filter(({ id }) => {
+      const record = data[id];
+      return record?.choice === 'youtube' && !record.audio &&
+        (!body?.onlyPending || record.preparation?.state !== 'falhou');
+    });
     for (let start = 0; start < pending.length; start += 3) {
-      await Promise.allSettled(pending.slice(start, start + 3).map(({ id }) => prepareOne(id)));
+      if (start) await delay(15000);
+      await Promise.all(pending.slice(start, start + 3).map(({ id }) => queueYoutube(id)));
     }
     return json(200, { ok: true });
   }
