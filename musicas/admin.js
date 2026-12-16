@@ -34,12 +34,23 @@
   }
 
   function download(blob, name) { var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
+  function studentNumber(student) {
+    var match = /^a(\d+)$/.exec(student.id);
+    if (!match) throw new Error('Aluno sem número oficial');
+    return match[1].padStart(2, '0');
+  }
+  function shortName(student) {
+    return student.name.trim().split(/\s+/).slice(0, 2).join(' ').replace(/[\\/:*?"<>|]/g, '');
+  }
+  function numberedName(student) {
+    return studentNumber(student) + ' ' + shortName(student);
+  }
   function fileName(student) {
-    var record = student.record;
-    var start = record.youtube ? record.youtube.start : 0;
-    var end = record.youtube ? record.youtube.end : Math.round(record.audio.seconds);
-    var range = fmt(start).replace(':', 'm') + 's-' + fmt(end).replace(':', 'm') + 's';
-    return student.name.replace(/[\\/:*?"<>|]/g, '') + ' - ' + range + '.mp3';
+    return numberedName(student) + '.mp3';
+  }
+  function placeholder(student, tag, detail) {
+    return { name: numberedName(student) + ' [' + tag + '].txt',
+      data: new TextEncoder().encode(studentNumber(student) + ' - ' + student.name + '\r\n' + detail + '\r\n') };
   }
   function audioBlob(id) {
     return fetch('/api/musicas/audio?id=' + encodeURIComponent(id), { headers: H() }).then(function (r) {
@@ -186,7 +197,7 @@
 
     var tb = h('tbody');
     list.forEach(function (a) {
-      var r = a.record, what = h('td'), acts = h('td'), nm = h('td', { text: a.name, style: 'font-weight:700' }), qi = Q.indexOf(a);
+      var r = a.record, what = h('td'), acts = h('td'), nm = h('td', { text: studentNumber(a) + ' ' + a.name, style: 'font-weight:700' }), qi = Q.indexOf(a);
       if (!r) what.appendChild(h('span', { class: 'chip', text: 'Pendente' }));
       else if (r.choice === 'livre') what.appendChild(h('span', { class: 'chip free', text: 'Qualquer música' }));
       else if (r.choice === 'youtube') {
@@ -293,35 +304,45 @@
   }
 
   async function zipAll(list, btn) {
-    var tracks = list.filter(function (a) { return a.record && (a.record.youtube || a.record.audio); });
-    var ready = tracks.filter(function (a) { return a.record.audio; });
-    var missing = tracks.length - ready.length;
-    if (!tracks.length) return toast('Ainda não há músicas escolhidas.');
-    if (!ready.length) return toast('Nenhum MP3 está pronto. Use Preparar MP3 pendentes.');
-    if (missing && !confirm(missing + ' trecho(s) ainda aguardam MP3. Baixar os ' + ready.length + ' arquivos disponíveis?')) return;
     var label = btn.textContent;
-    var files = [], failures = [];
+    var files = [], failures = 0, pending = 0;
     btn.disabled = true;
+    btn.textContent = 'Atualizando a lista…';
     try {
-      for (var i = 0; i < ready.length; i++) {
-        var track = ready[i];
-        btn.textContent = 'Baixando… ' + (i + 1) + '/' + ready.length;
-        try {
-          var blob = await audioBlob(track.id);
-          files.push({ name: fileName(track), data: new Uint8Array(await blob.arrayBuffer()) });
-        } catch {
-          failures.push(track.name);
+      // Always use the latest saved choices, even if the admin page has been open for hours.
+      var response = await fetch('/api/musicas/admin', { headers: H(), cache: 'no-store' });
+      if (!response.ok) throw new Error('Não consegui atualizar a lista.');
+      var current = (await response.json()).alunos;
+      if (!Array.isArray(current) || !current.length) throw new Error('Lista indisponível.');
+      current.sort(function (a, b) { return Number(studentNumber(a)) - Number(studentNumber(b)); });
+      for (var i = 0; i < current.length; i++) {
+        var student = current[i], r = student.record;
+        btn.textContent = 'Preparando ZIP… ' + (i + 1) + '/' + current.length;
+        if (!r) {
+          files.push(placeholder(student, 'PENDENTE - QUALQUER MÚSICA', 'Ainda não escolheu música. Se continuar pendente no dia, a organização pode tocar qualquer música.'));
+          pending++;
+        } else if (r.choice === 'livre') {
+          files.push(placeholder(student, 'QUALQUER MÚSICA', 'O aluno escolheu qualquer música. A organização pode definir a faixa.'));
+        } else if (!r.audio) {
+          var detail = 'Música escolhida, mas o MP3 ainda não está pronto.';
+          if (r.youtube) detail += '\r\nTrecho: ' + fmt(r.youtube.start) + ' - ' + fmt(r.youtube.end) + '\r\nMúsica: ' + r.youtube.title;
+          files.push(placeholder(student, 'MP3 PENDENTE', detail));
+          pending++;
+        } else {
+          try {
+            var blob = await audioBlob(student.id);
+            files.push({ name: fileName(student), data: new Uint8Array(await blob.arrayBuffer()) });
+          } catch {
+            files.push(placeholder(student, 'FALHA NO DOWNLOAD', 'Música escolhida, mas não foi possível baixar o MP3. Atualize e tente novamente.'));
+            failures++;
+          }
         }
       }
-      if (!files.length) return toast('Nenhum arquivo pôde ser baixado. Tente de novo.');
-      if (missing) files.push({ name: 'trechos-pendentes.csv', data: new TextEncoder().encode(toCsv(ytRows(tracks.filter(function (a) { return !a.record.audio; })))) });
-      if (failures.length) {
-        files.push({ name: 'falhas-no-download.txt', data: new TextEncoder().encode(failures.join('\r\n')) });
-        toast(failures.length + ' arquivo(s) falharam. Confira a lista dentro do ZIP.');
-      }
-      download(MiniZip.zip(files), missing || failures.length ? 'musicas-formatura-parcial.zip' : 'musicas-formatura.zip');
-    } catch {
-      toast('Não consegui montar o ZIP.');
+      download(MiniZip.zip(files), pending || failures ? 'musicas-formatura-parcial.zip' : 'musicas-formatura.zip');
+      if (failures) toast(failures + ' MP3 falharam; as posições foram preservadas no ZIP.');
+      else if (pending) toast('ZIP com todos os alunos em ordem; pendências identificadas em TXT.');
+    } catch (e) {
+      toast(e.message || 'Não consegui montar o ZIP.');
     } finally {
       btn.disabled = false;
       btn.textContent = label;
