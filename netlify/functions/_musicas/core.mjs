@@ -104,7 +104,17 @@ export function createApp({ stores, env = {}, fetchFn = fetch, now = () => Date.
   async function alunos(req) {
     if (req.method !== 'GET') return json(405, { error: 'metodo' });
     try {
-      return json(200, { alunos: await readRoster((a, r) => ({ ...a, choice: r?.choice ?? null })) });
+      const { data } = await records.read();
+      const tracks = Object.values(data).filter((r) => r.choice === 'youtube' || r.choice === 'arquivo');
+      return json(200, {
+        alunos: ALUNOS.map((a) => ({ ...a, choice: data[a.id]?.choice ?? null })),
+        mp3: {
+          total: tracks.length,
+          prontos: tracks.filter((r) => r.audio).length,
+          preparando: tracks.filter((r) => r.preparation?.state === 'processando').length,
+          falharam: tracks.filter((r) => r.preparation?.state === 'falhou').length,
+        },
+      });
     } catch (error) {
       console.error('[musicas] alunos:', error.name, error.message);
       return json(503, { error: 'indisponivel', alunos: ALUNOS });

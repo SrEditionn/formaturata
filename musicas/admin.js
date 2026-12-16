@@ -243,6 +243,23 @@
     download(new Blob([toCsv(rows)], { type: 'text/csv;charset=utf-8' }), 'musicas-formatura.csv');
   }
 
+  function monitorBatch(progress, attempt) {
+    if (!progress.isConnected || attempt >= 80) return;
+    setTimeout(function () {
+      if (!progress.isConnected) return;
+      fetch('/api/musicas/alunos').then(function (r) { return r.json(); }).then(function (d) {
+        if (!d.mp3) return monitorBatch(progress, attempt + 1);
+        var state = d.mp3;
+        progress.textContent = state.prontos + '/' + state.total + ' MP3 prontos' +
+          (state.falharam ? ' · ' + state.falharam + ' com falha' : '');
+        if (state.prontos === state.total || (state.falharam && state.falharam + state.prontos === state.total)) {
+          if (cur < 0) load();
+          else progress.textContent += ' · Atualize a lista para ver os novos arquivos.';
+        } else monitorBatch(progress, attempt + 1);
+      }).catch(function () { monitorBatch(progress, attempt + 1); });
+    }, 6500);
+  }
+
   function prepareAll(btn, progress) {
     var label = btn.textContent;
     btn.disabled = true;
@@ -253,7 +270,8 @@
       body: JSON.stringify({ action: 'preparar' })
     }).then(function (r) {
       if (r.status !== 202) throw new Error('Fila indisponível');
-      progress.textContent = 'Geração iniciada. Use Atualizar para conferir os MP3 prontos.';
+      progress.textContent = 'Gerando MP3…';
+      monitorBatch(progress, 0);
     }).catch(function () { toast('Não consegui iniciar a geração dos MP3.'); })
       .finally(function () { btn.disabled = false; btn.textContent = label; });
   }
